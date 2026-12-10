@@ -9,7 +9,14 @@ from rest_framework_simplejwt.views import (
     TokenRefreshView,
 )
 
+from .views import home
+
+
 urlpatterns = [
+    # MavunoLink backend homepage
+    path('', home, name='home'),
+
+    # Django administration
     path('admin/', admin.site.urls),
 
     # Application API endpoints
