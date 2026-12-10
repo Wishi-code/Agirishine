@@ -1,0 +1,43 @@
+
+/* MavunoLink Global Styles */
+
+:root {
+  --mavuno-green: #164f35;
+  --mavuno-dark: #103b29;
+  --mavuno-lime: #a5c957;
+  --mavuno-cream: #f8f9f3;
+  --mavuno-text: #26352c;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  font-family: 'Inter', 'Segoe UI', sans-serif;
+  color: var(--mavuno-text);
+  background-color: #ffffff;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+a {
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+button {
+  transition: all 0.2s ease;
+}
+
+img {
+  max-width: 100%;
+}
+
+::selection {
+  background-color: var(--mavuno-lime);
+  color: var(--mavuno-dark);
+}
