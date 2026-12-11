@@ -15,11 +15,7 @@ class UserProfile(models.Model):
         related_name='profile'
     )
 
-    role = models.CharField(
-        max_length=20,
-        choices=ROLE_CHOICES
-    )
-
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES)
     phone = models.CharField(max_length=20, blank=True)
     location = models.CharField(max_length=100, blank=True)
 
@@ -106,3 +102,83 @@ class Order(models.Model):
 
     def __str__(self):
         return f"{self.buyer_name} - {self.produce.name}"
+
+
+class Notification(models.Model):
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='notifications'
+    )
+
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='notifications'
+    )
+
+    title = models.CharField(max_length=150)
+    message = models.TextField()
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.title} - {self.user.username}"
+
+
+class Payment(models.Model):
+    STATUS_CHOICES = [
+        ('Pending', 'Pending'),
+        ('Success', 'Success'),
+        ('Failed', 'Failed'),
+    ]
+
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.PROTECT,
+        related_name='payments'
+    )
+
+    phone_number = models.CharField(max_length=20)
+
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='Pending'
+    )
+
+    merchant_request_id = models.CharField(
+        max_length=100,
+        blank=True
+    )
+
+    checkout_request_id = models.CharField(
+        max_length=100,
+        blank=True,
+        unique=True,
+        null=True
+    )
+
+    mpesa_receipt_number = models.CharField(
+        max_length=50,
+        blank=True
+    )
+
+    result_code = models.CharField(max_length=20, blank=True)
+    result_description = models.TextField(blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Payment for Order {self.order_id} - {self.status}"
