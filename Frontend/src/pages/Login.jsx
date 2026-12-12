@@ -13,6 +13,8 @@ import {
   FaCheckCircle,
 } from 'react-icons/fa'
 
+const API_URL = 'https://agirishine.onrender.com/api'
+
 function Login() {
   const navigate = useNavigate()
 
@@ -38,10 +40,17 @@ function Login() {
     setLoading(true)
 
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/token/', {
+      // Clear any old session before a new login
+      localStorage.removeItem('access_token')
+      localStorage.removeItem('refresh_token')
+      localStorage.removeItem('user')
+
+      // Authenticate with the deployed Django backend
+      const response = await fetch(`${API_URL}/token/`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
         },
         body: JSON.stringify(formData),
       })
@@ -54,28 +63,35 @@ function Login() {
         )
       }
 
+      if (!data.access || !data.refresh) {
+        throw new Error('The server did not return valid login tokens.')
+      }
+
       localStorage.setItem('access_token', data.access)
       localStorage.setItem('refresh_token', data.refresh)
 
-      const profileResponse = await fetch(
-        'http://127.0.0.1:8000/api/profile/',
-        {
-          headers: {
-            Authorization: `Bearer ${data.access}`,
-          },
-        }
-      )
-
-      if (!profileResponse.ok) {
-        throw new Error(
-          'Login succeeded, but your profile could not be loaded. Please try again.'
-        )
-      }
+      // Retrieve the logged-in user's profile
+      const profileResponse = await fetch(`${API_URL}/profile/`, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${data.access}`,
+        },
+      })
 
       const profile = await profileResponse.json()
 
+      if (!profileResponse.ok) {
+        throw new Error(
+          profile.detail ||
+          'Login succeeded, but your profile could not be loaded.'
+        )
+      }
+
+      // Save user profile
       localStorage.setItem('user', JSON.stringify(profile))
 
+      // Redirect according to account role
       if (profile.role === 'Farmer') {
         navigate('/farmer-dashboard')
       } else if (profile.role === 'Buyer') {
@@ -83,8 +99,16 @@ function Login() {
       } else {
         navigate('/')
       }
+
     } catch (err) {
-      setError(err.message)
+      console.error('Login error:', err)
+
+      setError(
+        err instanceof TypeError
+          ? 'Unable to connect to MavunoLink. Please check your internet connection and try again.'
+          : err.message
+      )
+
     } finally {
       setLoading(false)
     }
@@ -192,7 +216,10 @@ function Login() {
                   </div>
 
                   {error && (
-                    <div className="alert alert-danger rounded-3 border-0 small" role="alert">
+                    <div
+                      className="alert alert-danger rounded-3 border-0 small"
+                      role="alert"
+                    >
                       {error}
                     </div>
                   )}
@@ -212,6 +239,7 @@ function Login() {
                         <input
                           type="text"
                           name="username"
+                          autoComplete="username"
                           className="form-control bg-light border-start-0 rounded-end-3 py-3"
                           placeholder="Enter your username"
                           value={formData.username}
@@ -235,6 +263,7 @@ function Login() {
                         <input
                           type={showPassword ? 'text' : 'password'}
                           name="password"
+                          autoComplete="current-password"
                           className="form-control bg-light border-start-0 border-end-0 py-3"
                           placeholder="Enter your password"
                           value={formData.password}

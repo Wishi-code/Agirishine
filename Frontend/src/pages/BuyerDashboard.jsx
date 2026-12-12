@@ -10,14 +10,34 @@ import {
   FaLeaf,
   FaBox,
   FaArrowRight,
-  FaMapMarkerAlt,
+  FaBell,
+  FaCheck,
+  FaCalendarAlt,
+  FaTruck,
+  FaMobileAlt,
 } from 'react-icons/fa'
-import { getOrders } from '../services/api'
+
+import {
+  getOrders,
+  getNotifications,
+  markNotificationAsRead,
+  initiateMpesaPayment,
+} from '../services/api'
 
 function BuyerDashboard() {
   const [orders, setOrders] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  const [notifications, setNotifications] = useState([])
+  const [notificationOpen, setNotificationOpen] = useState(false)
+  const [notificationLoading, setNotificationLoading] = useState(false)
+
+  // M-Pesa states
+  const [paymentPhones, setPaymentPhones] = useState({})
+  const [paymentLoading, setPaymentLoading] = useState({})
+  const [paymentMessages, setPaymentMessages] = useState({})
+  const [paymentErrors, setPaymentErrors] = useState({})
 
   useEffect(() => {
     const fetchOrders = async () => {
@@ -26,7 +46,6 @@ function BuyerDashboard() {
         setError('')
 
         const data = await getOrders()
-
         setOrders(Array.isArray(data) ? data : data.results || [])
       } catch (err) {
         setError(err.message || 'Unable to load your orders.')
@@ -35,8 +54,28 @@ function BuyerDashboard() {
       }
     }
 
+    const fetchNotifications = async () => {
+      try {
+        setNotificationLoading(true)
+
+        const data = await getNotifications()
+        setNotifications(
+          Array.isArray(data) ? data : data.results || []
+        )
+      } catch (err) {
+        console.error('Unable to load notifications:', err)
+      } finally {
+        setNotificationLoading(false)
+      }
+    }
+
     fetchOrders()
+    fetchNotifications()
   }, [])
+
+  const sortedOrders = [...orders].sort(
+    (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+  )
 
   const pendingOrders = orders.filter(
     order => order.status === 'Pending'
@@ -50,6 +89,87 @@ function BuyerDashboard() {
     order => order.status === 'Rejected'
   )
 
+  const completedOrders = orders.filter(
+    order => order.status === 'Completed'
+  )
+
+  const unreadCount = notifications.filter(
+    notification => !notification.is_read
+  ).length
+
+  const handleMarkAsRead = async (notificationId) => {
+    try {
+      await markNotificationAsRead(notificationId)
+
+      setNotifications(previous =>
+        previous.map(notification =>
+          notification.id === notificationId
+            ? { ...notification, is_read: true }
+            : notification
+        )
+      )
+    } catch (err) {
+      console.error('Unable to mark notification as read:', err)
+    }
+  }
+
+  const handleMarkAllAsRead = async () => {
+    const unreadNotifications = notifications.filter(
+      notification => !notification.is_read
+    )
+
+    for (const notification of unreadNotifications) {
+      await handleMarkAsRead(notification.id)
+    }
+  }
+
+  // Handle M-Pesa payment
+  const handleMpesaPayment = async (orderId) => {
+    const phoneNumber = paymentPhones[orderId]?.trim()
+
+    if (!phoneNumber) {
+      setPaymentErrors(previous => ({
+        ...previous,
+        [orderId]: 'Please enter your M-Pesa phone number.',
+      }))
+      return
+    }
+
+    setPaymentLoading(previous => ({
+      ...previous,
+      [orderId]: true,
+    }))
+
+    setPaymentErrors(previous => ({
+      ...previous,
+      [orderId]: '',
+    }))
+
+    setPaymentMessages(previous => ({
+      ...previous,
+      [orderId]: '',
+    }))
+
+    try {
+      const result = await initiateMpesaPayment(orderId, phoneNumber)
+
+      setPaymentMessages(previous => ({
+        ...previous,
+        [orderId]: result.message || 'Payment prompt sent. Check your phone.',
+      }))
+    } catch (err) {
+      setPaymentErrors(previous => ({
+        ...previous,
+        [orderId]: err.message || 'Unable to initiate M-Pesa payment.',
+      }))
+    } finally {
+      setPaymentLoading(previous => ({
+        ...previous,
+        [orderId]: false,
+      }))
+    }
+  }
+
   const getStatusBadge = (status) => {
     switch (status) {
       case 'Accepted':
@@ -61,6 +181,42 @@ function BuyerDashboard() {
       default:
         return 'bg-warning-subtle text-dark'
     }
+  }
+
+  const getStatusStep = (status) => {
+    switch (status) {
+      case 'Accepted':
+        return 2
+      case 'Completed':
+        return 3
+      default:
+        return 1
+    }
+  }
+
+  const formatDate = (date) => {
+    if (!date) return 'Date unavailable'
+
+    const parsedDate = new Date(date)
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return 'Date unavailable'
+    }
+
+    return parsedDate.toLocaleDateString('en-KE', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  }
+
+  const formatNotificationDate = (date) => {
+    if (!date) return ''
+
+    return new Date(date).toLocaleString('en-KE', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
   }
 
   const cardStyle = {
@@ -113,18 +269,207 @@ function BuyerDashboard() {
     },
   ]
 
+  const renderOrderTracking = (status) => {
+    if (status === 'Rejected') {
+      return (
+        <div className="mt-2">
+          <span className="small text-danger fw-semibold">
+            <FaTimesCircle className="me-1" />
+            Order was not accepted
+          </span>
+        </div>
+      )
+    }
+
+    const currentStep = getStatusStep(status)
+    const steps = ['Pending', 'Accepted', 'Completed']
+
+    return (
+      <div className="order-tracking mt-3">
+        <div className="d-flex align-items-center">
+          {steps.map((step, index) => {
+            const stepNumber = index + 1
+            const isComplete = currentStep >= stepNumber
+
+            return (
+              <div
+                key={step}
+                className="d-flex align-items-center"
+                style={{ flex: index < 2 ? 1 : 'none' }}
+              >
+                <div className="text-center">
+                  <div
+                    className="rounded-circle d-flex align-items-center justify-content-center mx-auto"
+                    style={{
+                      width: 25,
+                      height: 25,
+                      backgroundColor: isComplete ? '#24713E' : '#E7EDE8',
+                      color: isComplete ? '#fff' : '#829387',
+                      fontSize: 11,
+                    }}
+                  >
+                    {isComplete ? <FaCheck /> : stepNumber}
+                  </div>
+
+                  <small
+                    className="d-block mt-1"
+                    style={{
+                      fontSize: '10px',
+                      color: isComplete ? '#24713E' : '#829387',
+                      fontWeight: isComplete ? 700 : 500,
+                    }}
+                  >
+                    {step}
+                  </small>
+                </div>
+
+                {index < 2 && (
+                  <div
+                    className="flex-grow-1 mx-1"
+                    style={{
+                      height: 3,
+                      backgroundColor:
+                        currentStep > stepNumber ? '#24713E' : '#E7EDE8',
+                      marginBottom: 17,
+                    }}
+                  />
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
-      className="py-4 py-lg-5"
+      className="buyer-dashboard py-4 py-lg-5"
       style={{
         backgroundColor: '#F5F8F4',
         minHeight: '100vh',
       }}
     >
+      <style>{`
+        .buyer-dashboard .notification-panel {
+          position: absolute;
+          top: calc(100% + 12px);
+          right: 0;
+          width: 360px;
+          max-width: calc(100vw - 32px);
+          background: #fff;
+          border: 1px solid #E9EFEA;
+          border-radius: 15px;
+          box-shadow: 0 12px 35px rgba(20, 50, 30, 0.15);
+          z-index: 1050;
+          overflow: hidden;
+        }
+
+        .buyer-dashboard .notification-list {
+          max-height: 350px;
+          overflow-y: auto;
+        }
+
+        .buyer-dashboard .notification-item {
+          width: 100%;
+          border: 0;
+          border-bottom: 1px solid #EEF2EE;
+          background: #fff;
+          text-align: left;
+          padding: 14px 16px;
+          transition: background 0.2s ease;
+        }
+
+        .buyer-dashboard .notification-item:hover {
+          background: #F5F9F5;
+        }
+
+        .buyer-dashboard .notification-item.unread {
+          background: #F0F8F0;
+        }
+
+        .buyer-dashboard .notification-message {
+          overflow-wrap: anywhere;
+        }
+
+        .buyer-dashboard .order-history-card {
+          border: 1px solid #E9EFEA;
+          border-radius: 15px;
+          transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .buyer-dashboard .order-history-card:hover {
+          transform: translateY(-2px);
+          box-shadow: 0 7px 20px rgba(27, 65, 43, 0.07);
+        }
+
+        @media (max-width: 575.98px) {
+          .buyer-dashboard .dashboard-header {
+            align-items: stretch !important;
+          }
+
+          .buyer-dashboard .dashboard-actions {
+            width: 100%;
+          }
+
+          .buyer-dashboard .marketplace-button {
+            flex: 1;
+            justify-content: center;
+          }
+
+          .buyer-dashboard .notification-panel {
+            right: -2px;
+          }
+
+          .buyer-dashboard .welcome-heading {
+            font-size: 1.45rem;
+          }
+
+          .buyer-dashboard .stat-label {
+            font-size: 10px;
+          }
+
+          .buyer-dashboard .stat-title {
+            font-size: 13px;
+          }
+
+          .buyer-dashboard .stat-description {
+            font-size: 11px !important;
+          }
+
+          .buyer-dashboard .promotion-card {
+            align-items: stretch !important;
+          }
+
+          .buyer-dashboard .promotion-button {
+            width: 100%;
+          }
+
+          .buyer-dashboard .orders-header {
+            align-items: flex-start !important;
+          }
+        }
+
+        @media (max-width: 359.98px) {
+          .buyer-dashboard .stat-card {
+            padding: 12px !important;
+          }
+
+          .buyer-dashboard .stat-icon {
+            width: 38px !important;
+            height: 38px !important;
+          }
+
+          .buyer-dashboard .stat-label {
+            display: none;
+          }
+        }
+      `}</style>
+
       <div className="container-fluid px-3 px-lg-5">
 
         {/* Dashboard Header */}
-        <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+        <div className="dashboard-header d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
           <div>
             <div
               className="small fw-semibold mb-2"
@@ -142,19 +487,176 @@ function BuyerDashboard() {
             </p>
           </div>
 
-          <Link
-            to="/marketplace"
-            className="btn text-white px-4 py-3 fw-semibold"
-            style={{
-              backgroundColor: '#24713E',
-              borderRadius: '12px',
-              textDecoration: 'none',
-            }}
-          >
-            <FaStore className="me-2" />
-            Browse Marketplace
-            <FaArrowRight className="ms-2" />
-          </Link>
+          <div className="dashboard-actions d-flex align-items-center gap-2">
+
+            {/* Notifications */}
+            <div className="position-relative">
+              <button
+                type="button"
+                className="btn bg-white position-relative d-flex align-items-center justify-content-center"
+                onClick={() => setNotificationOpen(!notificationOpen)}
+                aria-label="Open notifications"
+                aria-expanded={notificationOpen}
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: '12px',
+                  border: '1px solid #E2EAE2',
+                  color: '#24713E',
+                }}
+              >
+                <FaBell size={19} />
+
+                {unreadCount > 0 && (
+                  <span
+                    className="position-absolute badge rounded-pill bg-danger"
+                    style={{
+                      top: -7,
+                      right: -7,
+                      fontSize: '10px',
+                    }}
+                  >
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {notificationOpen && (
+                <div className="notification-panel">
+                  <div className="d-flex justify-content-between align-items-center p-3 border-bottom">
+                    <div>
+                      <h6 className="fw-bold mb-0" style={sectionTitle}>
+                        Notifications
+                      </h6>
+                      <small className="text-secondary">
+                        {unreadCount} unread
+                      </small>
+                    </div>
+
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-link text-success text-decoration-none fw-semibold"
+                        onClick={handleMarkAllAsRead}
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="notification-list">
+                    {notificationLoading ? (
+                      <div className="text-center py-4">
+                        <div
+                          className="spinner-border spinner-border-sm text-success"
+                          role="status"
+                        />
+                        <p className="small text-secondary mt-2 mb-0">
+                          Loading notifications...
+                        </p>
+                      </div>
+                    ) : notifications.length === 0 ? (
+                      <div className="text-center py-5 px-3">
+                        <FaBell
+                          size={27}
+                          className="mb-3"
+                          style={{ color: '#A7B9A9' }}
+                        />
+                        <p className="fw-semibold mb-1" style={sectionTitle}>
+                          No notifications yet
+                        </p>
+                        <small className="text-secondary">
+                          Updates about your orders will appear here.
+                        </small>
+                      </div>
+                    ) : (
+                      notifications.map(notification => (
+                        <button
+                          type="button"
+                          key={notification.id}
+                          className={`notification-item ${
+                            !notification.is_read ? 'unread' : ''
+                          }`}
+                          onClick={() => handleMarkAsRead(notification.id)}
+                        >
+                          <div className="d-flex gap-2">
+                            <div
+                              className="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0"
+                              style={{
+                                width: 34,
+                                height: 34,
+                                backgroundColor: '#E7F3E8',
+                                color: '#287442',
+                              }}
+                            >
+                              <FaLeaf size={14} />
+                            </div>
+
+                            <div className="flex-grow-1">
+                              <div className="d-flex justify-content-between gap-2">
+                                <span
+                                  className="fw-bold small"
+                                  style={{ color: '#234632' }}
+                                >
+                                  {notification.title}
+                                </span>
+
+                                {!notification.is_read && (
+                                  <span
+                                    className="rounded-circle bg-success flex-shrink-0 mt-1"
+                                    style={{ width: 8, height: 8 }}
+                                  />
+                                )}
+                              </div>
+
+                              <p className="notification-message small text-secondary mb-1">
+                                {notification.message}
+                              </p>
+
+                              <small className="text-secondary">
+                                {formatNotificationDate(notification.created_at)}
+                              </small>
+
+                              {notification.is_read && (
+                                <span className="d-block small text-success mt-1">
+                                  <FaCheck size={10} className="me-1" />
+                                  Read
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="p-2 text-center border-top">
+                    <button
+                      type="button"
+                      className="btn btn-sm text-secondary"
+                      onClick={() => setNotificationOpen(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <Link
+              to="/marketplace"
+              className="marketplace-button btn text-white px-4 py-3 fw-semibold d-flex align-items-center"
+              style={{
+                backgroundColor: '#24713E',
+                borderRadius: '12px',
+                textDecoration: 'none',
+              }}
+            >
+              <FaStore className="me-2" />
+              Browse Marketplace
+              <FaArrowRight className="ms-2" />
+            </Link>
+          </div>
         </div>
 
         {/* Welcome Banner */}
@@ -177,7 +679,7 @@ function BuyerDashboard() {
                 WELCOME TO MAVUNOLINK
               </span>
 
-              <h2 className="fw-bold mb-2">
+              <h2 className="welcome-heading fw-bold mb-2">
                 Fresh produce, directly from farmers.
               </h2>
 
@@ -205,15 +707,15 @@ function BuyerDashboard() {
 
         {/* Statistics */}
         <div className="row g-3 g-lg-4 mb-4">
-          {statistics.map((statistic) => (
+          {statistics.map(statistic => (
             <div className="col-6 col-xl-3" key={statistic.title}>
               <div
-                className="bg-white rounded-4 p-3 p-lg-4 h-100"
+                className="stat-card bg-white rounded-4 p-3 p-lg-4 h-100"
                 style={cardStyle}
               >
                 <div className="d-flex justify-content-between align-items-center mb-3">
                   <div
-                    className="rounded-3 d-flex align-items-center justify-content-center"
+                    className="stat-icon rounded-3 d-flex align-items-center justify-content-center"
                     style={{
                       width: 45,
                       height: 45,
@@ -224,7 +726,7 @@ function BuyerDashboard() {
                     {statistic.icon}
                   </div>
 
-                  <span className="small text-secondary">
+                  <span className="stat-label small text-secondary">
                     {statistic.label}
                   </span>
                 </div>
@@ -233,11 +735,17 @@ function BuyerDashboard() {
                   {loading ? '...' : statistic.value}
                 </h2>
 
-                <div className="fw-semibold small mb-1" style={{ color: '#365843' }}>
+                <div
+                  className="stat-title fw-semibold small mb-1"
+                  style={{ color: '#365843' }}
+                >
                   {statistic.title}
                 </div>
 
-                <div className="text-secondary" style={{ fontSize: '12px' }}>
+                <div
+                  className="stat-description text-secondary"
+                  style={{ fontSize: '12px' }}
+                >
                   {statistic.description}
                 </div>
               </div>
@@ -247,7 +755,7 @@ function BuyerDashboard() {
 
         {/* Marketplace Promotion */}
         <div
-          className="bg-white rounded-4 p-4 mb-4 d-flex flex-wrap align-items-center justify-content-between gap-3"
+          className="promotion-card bg-white rounded-4 p-4 mb-4 d-flex flex-wrap align-items-center justify-content-between gap-3"
           style={cardStyle}
         >
           <div className="d-flex align-items-center gap-3">
@@ -276,7 +784,7 @@ function BuyerDashboard() {
 
           <Link
             to="/marketplace"
-            className="btn btn-outline-success px-4 py-2 fw-semibold"
+            className="promotion-button btn btn-outline-success px-4 py-2 fw-semibold"
             style={{ borderRadius: '10px' }}
           >
             Explore Produce
@@ -284,20 +792,20 @@ function BuyerDashboard() {
           </Link>
         </div>
 
-        {/* My Orders */}
+        {/* Order History and Tracking */}
         <div
           className="bg-white rounded-4 overflow-hidden"
           style={cardStyle}
         >
-          <div className="p-4 border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div className="orders-header p-4 border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
               <h5 className="fw-bold mb-1" style={sectionTitle}>
                 <FaBox className="me-2 text-success" />
-                My Orders
+                Order History & Tracking
               </h5>
 
               <p className="text-secondary small mb-0">
-                View and track the status of your purchases.
+                Follow your purchases from order placement to completion.
               </p>
             </div>
 
@@ -311,6 +819,47 @@ function BuyerDashboard() {
               {orders.length} Total Orders
             </span>
           </div>
+
+          {/* Tracking Guide */}
+          {!loading && orders.length > 0 && (
+            <div className="p-3 p-md-4 border-bottom">
+              <div className="d-flex align-items-center gap-2 mb-3">
+                <FaTruck className="text-success" />
+                <span className="fw-bold small" style={sectionTitle}>
+                  Understanding your order status
+                </span>
+              </div>
+
+              <div className="row g-3">
+                <div className="col-12 col-md-4">
+                  <span className="badge bg-warning-subtle text-dark mb-1">
+                    Pending
+                  </span>
+                  <p className="small text-secondary mb-0">
+                    Waiting for the farmer to respond.
+                  </p>
+                </div>
+
+                <div className="col-12 col-md-4">
+                  <span className="badge bg-success-subtle text-success mb-1">
+                    Accepted
+                  </span>
+                  <p className="small text-secondary mb-0">
+                    The farmer has confirmed your order.
+                  </p>
+                </div>
+
+                <div className="col-12 col-md-4">
+                  <span className="badge bg-primary-subtle text-primary mb-1">
+                    Completed
+                  </span>
+                  <p className="small text-secondary mb-0">
+                    Your order has been marked completed.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Loading */}
           {loading && (
@@ -376,76 +925,181 @@ function BuyerDashboard() {
             </div>
           )}
 
-          {/* Orders Table */}
-          {!loading && !error && orders.length > 0 && (
-            <div className="table-responsive">
-              <table className="table align-middle mb-0">
-                <thead style={{ backgroundColor: '#F7FAF7' }}>
-                  <tr>
-                    {[
-                      'Product',
-                      'Farmer',
-                      'Quantity',
-                      'Total Price',
-                      'Status',
-                    ].map((heading) => (
-                      <th
-                        key={heading}
-                        className="text-secondary small fw-semibold py-3 px-3"
-                      >
-                        {heading}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
+          {/* Order Cards */}
+          {!loading && !error && sortedOrders.length > 0 && (
+            <div className="p-3 p-lg-4">
+              <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                <h6 className="fw-bold mb-0" style={sectionTitle}>
+                  Your purchases
+                </h6>
 
-                <tbody>
-                  {orders.map(order => (
-                    <tr key={order.id}>
-                      <td className="px-3 py-3">
-                        <div className="d-flex align-items-center gap-2">
+                <small className="text-secondary">
+                  Showing newest orders first
+                </small>
+              </div>
+
+              <div className="row g-3">
+                {sortedOrders.map(order => (
+                  <div className="col-12 col-xl-6" key={order.id}>
+                    <div className="order-history-card p-3 p-md-4 h-100">
+                      <div className="d-flex justify-content-between align-items-start gap-2 mb-3">
+                        <div className="d-flex align-items-center gap-3">
                           <div
-                            className="rounded-3 d-flex align-items-center justify-content-center"
+                            className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0"
                             style={{
-                              width: 42,
-                              height: 42,
+                              width: 48,
+                              height: 48,
                               backgroundColor: '#EAF5EB',
                               color: '#287442',
-                              flexShrink: 0,
                             }}
                           >
-                            <FaLeaf />
+                            <FaLeaf size={21} />
                           </div>
 
-                          <span className="fw-semibold" style={{ color: '#234632' }}>
-                            {order.produce_name}
-                          </span>
+                          <div>
+                            <h6
+                              className="fw-bold mb-1"
+                              style={{ color: '#234632' }}
+                            >
+                              {order.produce_name || 'Farm produce'}
+                            </h6>
+
+                            <small className="text-secondary">
+                              Farmer: {order.farmer_name || 'Farmer'}
+                            </small>
+                          </div>
                         </div>
-                      </td>
 
-                      <td className="fw-semibold" style={{ color: '#365843' }}>
-                        {order.farmer_name || 'Farmer'}
-                      </td>
-
-                      <td>
-                        {order.quantity} kg
-                      </td>
-
-                      <td className="fw-bold" style={{ color: '#24713E' }}>
-                        KSh {Number(order.total_price || 0).toLocaleString('en-KE')}
-                      </td>
-
-                      <td>
                         <span
                           className={`badge rounded-pill px-3 py-2 ${getStatusBadge(order.status)}`}
                         >
                           {order.status}
                         </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      </div>
+
+                      <div className="row g-3 py-3 border-top border-bottom">
+                        <div className="col-6">
+                          <small className="text-secondary d-block mb-1">
+                            Quantity
+                          </small>
+                          <span className="fw-bold" style={{ color: '#365843' }}>
+                            {order.quantity} kg
+                          </span>
+                        </div>
+
+                        <div className="col-6">
+                          <small className="text-secondary d-block mb-1">
+                            Total price
+                          </small>
+                          <span className="fw-bold" style={{ color: '#24713E' }}>
+                            KSh {Number(order.total_price || 0).toLocaleString('en-KE')}
+                          </span>
+                        </div>
+
+                        <div className="col-12">
+                          <small className="text-secondary">
+                            <FaCalendarAlt className="me-2" />
+                            Ordered on {formatDate(order.created_at)}
+                          </small>
+                        </div>
+                      </div>
+
+                      {/* M-Pesa Payment */}
+                      {order.status !== 'Rejected' && (
+                        <div
+                          className="mt-3 p-3 rounded-3"
+                          style={{
+                            backgroundColor: '#F0F8F1',
+                            border: '1px solid #DCEBDD',
+                          }}
+                        >
+                          <div className="d-flex align-items-center gap-2 mb-2">
+                            <FaMobileAlt
+                              size={19}
+                              style={{ color: '#24713E' }}
+                            />
+                            <strong style={{ color: '#173D2B' }}>
+                              Pay with M-Pesa
+                            </strong>
+                          </div>
+
+                          <p className="small text-secondary mb-3">
+                            Enter your M-Pesa number to receive a payment
+                            prompt on your phone.
+                          </p>
+
+                          <div className="input-group mb-2">
+                            <span className="input-group-text bg-white">
+                              +254
+                            </span>
+
+                            <input
+                              type="tel"
+                              className="form-control"
+                              placeholder="7XXXXXXXX"
+                              value={paymentPhones[order.id] || ''}
+                              onChange={(e) =>
+                                setPaymentPhones(previous => ({
+                                  ...previous,
+                                  [order.id]: e.target.value,
+                                }))
+                              }
+                              disabled={paymentLoading[order.id]}
+                            />
+                          </div>
+
+                          {paymentErrors[order.id] && (
+                            <div className="small text-danger mb-2">
+                              {paymentErrors[order.id]}
+                            </div>
+                          )}
+
+                          {paymentMessages[order.id] && (
+                            <div className="alert alert-success py-2 small mb-2">
+                              <FaCheckCircle className="me-2" />
+                              {paymentMessages[order.id]}
+                              <div className="mt-1">
+                                Complete the payment on your phone.
+                              </div>
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            className="btn btn-success w-100 fw-semibold"
+                            onClick={() => handleMpesaPayment(order.id)}
+                            disabled={paymentLoading[order.id]}
+                          >
+                            {paymentLoading[order.id] ? (
+                              <>
+                                <span className="spinner-border spinner-border-sm me-2" />
+                                Sending payment prompt...
+                              </>
+                            ) : (
+                              <>
+                                <FaMobileAlt className="me-2" />
+                                Pay with M-Pesa
+                              </>
+                            )}
+                          </button>
+
+                          <small className="d-block text-secondary mt-2">
+                            M-Pesa sandbox test payment.
+                          </small>
+                        </div>
+                      )}
+
+                      <div className="pt-3">
+                        <small className="fw-bold" style={{ color: '#365843' }}>
+                          ORDER PROGRESS
+                        </small>
+
+                        {renderOrderTracking(order.status)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -461,7 +1115,6 @@ function BuyerDashboard() {
             Connecting you directly to farmers.
           </small>
         </div>
-
       </div>
     </div>
   )

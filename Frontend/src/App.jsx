@@ -8,7 +8,7 @@ import Marketplace from './pages/Marketplace'
 import ProductDetails from './pages/ProductDetails'
 import Login from './pages/Login'
 import Register from './pages/Register'
-import FarmerDashboard from './pages/FarmerDashboard'
+import FarmerDashboard from './pages/FarmerDashBoard'
 import BuyerDashboard from './pages/BuyerDashboard'
 
 import ProtectedRoute from './components/ProtectedRoute'

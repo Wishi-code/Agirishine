@@ -1,62 +1,29 @@
 
-const API_URL = 'http://127.0.0.1:8000/api';
+const API_URL = 'https://agirishine.onrender.com/api';
 
-// Prevent multiple simultaneous requests from refreshing the token separately.
-let refreshPromise = null;
-
-// Get authentication headers.
+// Get authentication headers
 const getAuthHeaders = (includeContentType = true) => {
   const token = localStorage.getItem('access_token');
 
-  return {
-    ...(includeContentType && {
-      'Content-Type': 'application/json',
-    }),
-    ...(token && {
-      Authorization: `Bearer ${token}`,
-    }),
+  const headers = {
+    Accept: 'application/json',
   };
-};
 
-// Convert API errors into readable messages.
-const getErrorMessage = (data, defaultMessage) => {
-  if (typeof data === 'string') return data;
-
-  if (data && typeof data === 'object') {
-    return Object.values(data)
-      .flat(Infinity)
-      .map((item) =>
-        typeof item === 'string' ? item : JSON.stringify(item)
-      )
-      .join(' ') || defaultMessage;
+  if (includeContentType) {
+    headers['Content-Type'] = 'application/json';
   }
 
-  return defaultMessage;
-};
-
-// Parse API responses, including empty responses.
-const handleResponse = async (response, defaultMessage) => {
-  if (response.status === 204) return null;
-
-  const data = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    throw new Error(getErrorMessage(data, defaultMessage));
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
 
-  return data;
+  return headers;
 };
 
-// Clear expired or invalid login details.
-const clearSession = () => {
-  localStorage.removeItem('access_token');
-  localStorage.removeItem('refresh_token');
-  localStorage.removeItem('user');
-};
+// Refresh access token
+let refreshPromise = null;
 
-// Automatically obtain a new access token.
 const refreshAccessToken = async () => {
-  // Reuse an ongoing refresh request if one already exists.
   if (refreshPromise) {
     return refreshPromise;
   }
@@ -65,242 +32,229 @@ const refreshAccessToken = async () => {
     const refreshToken = localStorage.getItem('refresh_token');
 
     if (!refreshToken) {
-      clearSession();
-      return false;
+      throw new Error('Your session has expired. Please log in again.');
     }
 
-    try {
-      const response = await fetch(`${API_URL}/token/refresh/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          refresh: refreshToken,
-        }),
-      });
+    const response = await fetch(`${API_URL}/token/refresh/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        refresh: refreshToken,
+      }),
+    });
 
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok || !data.access) {
-        clearSession();
-        return false;
-      }
-
-      // Save the newly issued access token.
-      localStorage.setItem('access_token', data.access);
-
-      // Also save a rotated refresh token if Django returns one.
-      if (data.refresh) {
-        localStorage.setItem('refresh_token', data.refresh);
-      }
-
-      return true;
-    } catch (error) {
-      console.error('Token refresh failed:', error);
-      clearSession();
-      return false;
+    if (!response.ok) {
+      throw new Error('Session expired. Please log in again.');
     }
+
+    const data = await response.json();
+
+    if (!data.access) {
+      throw new Error('Unable to refresh your session.');
+    }
+
+    localStorage.setItem('access_token', data.access);
+
+    return data.access;
   })();
 
   try {
     return await refreshPromise;
+  } catch (error) {
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.removeItem('user');
+
+    throw error;
   } finally {
     refreshPromise = null;
   }
 };
 
-// Send API requests and automatically retry after refreshing an expired token.
-const apiRequest = async (
-  endpoint,
-  options = {},
-  requiresAuth = true
+// Handle API responses
+const handleResponse = async (
+  response,
+  defaultMessage = 'Something went wrong.'
 ) => {
+  if (response.status === 204) {
+    return null;
+  }
+
+  let data = {};
+
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+
+  if (!response.ok) {
+    const message =
+      data.detail ||
+      data.message ||
+      data.error ||
+      (typeof data === 'string' ? data : null) ||
+      defaultMessage;
+
+    throw new Error(
+      typeof message === 'string'
+        ? message
+        : JSON.stringify(message)
+    );
+  }
+
+  return data;
+};
+
+// Main API request function
+const apiRequest = async (endpoint, options = {}, retry = true) => {
   const isFormData = options.body instanceof FormData;
 
   const headers = {
-    ...(isFormData
-      ? {}
-      : { 'Content-Type': 'application/json' }),
-    ...(requiresAuth ? getAuthHeaders(false) : {}),
+    ...getAuthHeaders(!isFormData),
     ...options.headers,
   };
 
-  let response = await fetch(`${API_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
-
-  // If the access token has expired, refresh it and retry once.
-  if (response.status === 401 && requiresAuth) {
-    const refreshed = await refreshAccessToken();
-
-    if (!refreshed) {
-      if (window.location.pathname !== '/login') {
-        window.location.assign('/login');
-      }
-
-      throw new Error('Your session has expired. Please log in again.');
-    }
-
-    response = await fetch(`${API_URL}${endpoint}`, {
+  const makeRequest = async () => {
+    return fetch(`${API_URL}${endpoint}`, {
       ...options,
-      headers: {
-        ...(isFormData
-          ? {}
-          : { 'Content-Type': 'application/json' }),
-        ...getAuthHeaders(false),
-        ...options.headers,
-      },
+      headers,
     });
+  };
 
-    // Do not retry indefinitely if the new token is also rejected.
-    if (response.status === 401) {
-      clearSession();
-
-      if (window.location.pathname !== '/login') {
-        window.location.assign('/login');
-      }
-
-      throw new Error('Your session is invalid. Please log in again.');
-    }
-  }
-
-  return response;
-};
-
-// GET all produce (public endpoint).
-export const getProduce = async () => {
   try {
-    const response = await apiRequest('/produce/', {}, false);
+    let response = await makeRequest();
 
-    return await handleResponse(response, 'Failed to fetch produce.');
+    // Refresh expired access token and retry once
+    if (response.status === 401 && retry) {
+      try {
+        const newAccessToken = await refreshAccessToken();
+
+        headers.Authorization = `Bearer ${newAccessToken}`;
+
+        response = await fetch(`${API_URL}${endpoint}`, {
+          ...options,
+          headers,
+        });
+      } catch (error) {
+        throw new Error('Your session has expired. Please log in again.');
+      }
+    }
+
+    return response;
   } catch (error) {
-    console.error('Error fetching produce:', error);
+    console.error(`API request failed (${endpoint}):`, error);
     throw error;
   }
+}; 
+
+// PRODUCE
+
+export const getProduce = async () => {
+  const response = await apiRequest('/produce/');
+  return handleResponse(response, 'Failed to fetch produce.');
 };
 
-// CREATE produce (Farmer only).
 export const createProduce = async (produceData) => {
-  try {
-    const isFormData = produceData instanceof FormData;
-
-    const response = await apiRequest('/produce/', {
-      method: 'POST',
-      body: isFormData
+  const response = await apiRequest('/produce/', {
+    method: 'POST',
+    body:
+      produceData instanceof FormData
         ? produceData
         : JSON.stringify(produceData),
-    });
+  });
 
-    return await handleResponse(response, 'Failed to add produce.');
-  } catch (error) {
-    console.error('Error creating produce:', error);
-    throw error;
-  }
+  return handleResponse(response, 'Failed to create produce.');
 };
 
-// GET one produce item (public endpoint).
 export const getProduceById = async (id) => {
-  try {
-    const response = await apiRequest(`/produce/${id}/`, {}, false);
-
-    return await handleResponse(
-      response,
-      'Failed to fetch product details.'
-    );
-  } catch (error) {
-    console.error('Error fetching product details:', error);
-    throw error;
-  }
+  const response = await apiRequest(`/produce/${id}/`);
+  return handleResponse(response, 'Failed to fetch produce details.');
 };
 
-// CREATE an order (Buyer only).
+export const updateProduce = async (id, produceData) => {
+  const response = await apiRequest(`/produce/${id}/`, {
+    method: 'PUT',
+    body:
+      produceData instanceof FormData
+        ? produceData
+        : JSON.stringify(produceData),
+  });
+
+  return handleResponse(response, 'Failed to update produce.');
+};
+
+export const deleteProduce = async (id) => {
+  const response = await apiRequest(`/produce/${id}/`, {
+    method: 'DELETE',
+  });
+
+  return handleResponse(response, 'Failed to delete produce.');
+};
+
+// ORDERS
+
 export const createOrder = async (orderData) => {
-  try {
-    const response = await apiRequest('/orders/', {
-      method: 'POST',
-      body: JSON.stringify(orderData),
-    });
+  const response = await apiRequest('/orders/create/', {
+    method: 'POST',
+    body: JSON.stringify(orderData),
+  });
 
-    return await handleResponse(response, 'Failed to place order.');
-  } catch (error) {
-    console.error('Error creating order:', error);
-    throw error;
-  }
+  return handleResponse(response, 'Failed to submit order.');
 };
 
-// UPDATE order status (Farmer only).
-export const updateOrderStatus = async (orderId, newStatus) => {
-  try {
-    const response = await apiRequest(
-      `/orders/${orderId}/status/`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({
-          status: newStatus,
-        }),
-      }
-    );
-
-    return await handleResponse(
-      response,
-      'Failed to update order status.'
-    );
-  } catch (error) {
-    console.error('Error updating order status:', error);
-    throw error;
-  }
-};
-
-// GET orders belonging to the logged-in user.
 export const getOrders = async () => {
-  try {
-    const response = await apiRequest('/orders/');
-
-    return await handleResponse(response, 'Failed to fetch orders.');
-  } catch (error) {
-    console.error('Error fetching orders:', error);
-    throw error;
-  }
+  const response = await apiRequest('/orders/');
+  return handleResponse(response, 'Failed to fetch orders.');
 };
 
-// DELETE produce (listing owner only).
-export const deleteProduce = async (productId) => {
-  try {
-    const response = await apiRequest(`/produce/${productId}/`, {
-      method: 'DELETE',
-    });
+export const updateOrderStatus = async (orderId, status) => {
+  const response = await apiRequest(`/orders/${orderId}/status/`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
 
-    if (!response.ok) {
-      await handleResponse(response, 'Failed to delete produce.');
+  return handleResponse(response, 'Failed to update order status.');
+};
+
+// NOTIFICATIONS
+
+export const getNotifications = async () => {
+  const response = await apiRequest('/notifications/');
+  return handleResponse(response, 'Failed to fetch notifications.');
+};
+
+export const getUnreadNotificationCount = async () => {
+  const response = await apiRequest('/notifications/unread-count/');
+  return handleResponse(response, 'Failed to fetch unread notifications.');
+};
+
+export const markNotificationAsRead = async (notificationId) => {
+  const response = await apiRequest(
+    `/notifications/${notificationId}/read/`,
+    {
+      method: 'PATCH',
     }
+  );
 
-    return true;
-  } catch (error) {
-    console.error('Error deleting produce:', error);
-    throw error;
-  }
+  return handleResponse(response, 'Failed to mark notification as read.');
 };
 
-// UPDATE produce (listing owner only).
-export const updateProduce = async (productId, produceData) => {
-  try {
-    const isFormData = produceData instanceof FormData;
+// M-PESA PAYMENTS
 
-    const response = await apiRequest(
-      `/produce/${productId}/`,
-      {
-        method: 'PUT',
-        body: isFormData
-          ? produceData
-          : JSON.stringify(produceData),
-      }
-    );
+export const initiateMpesaPayment = async (orderId, phoneNumber) => {
+  const response = await apiRequest('/payments/mpesa/', {
+    method: 'POST',
+    body: JSON.stringify({
+      order_id: orderId,
+      phone_number: phoneNumber,
+    }),
+  });
 
-    return await handleResponse(response, 'Failed to update produce.');
-  } catch (error) {
-    console.error('Error updating produce:', error);
-    throw error;
-  }
+  return handleResponse(
+    response,
+    'Failed to initiate M-Pesa payment.'
+  );
 };

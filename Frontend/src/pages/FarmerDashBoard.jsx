@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   FaLeaf,
   FaBox,
@@ -11,12 +11,18 @@ import {
   FaTrash,
   FaSeedling,
   FaCheckCircle,
-  FaTractor,
   FaImage,
-  FaArrowRight,
   FaChartLine,
   FaUserCircle,
+  FaBell,
+  FaTimes,
+  FaCheck,
+  FaUpload,
+  FaCamera,
 } from 'react-icons/fa'
+
+import FarmerAnalytics from '../components/FarmerAnalytics'
+import LowStockAlerts from '../components/LowStockAlerts'
 
 import {
   getOrders,
@@ -25,9 +31,15 @@ import {
   createProduce,
   deleteProduce,
   updateProduce,
+  getNotifications,
+  getUnreadNotificationCount,
+  markNotificationAsRead,
 } from '../services/api'
 
 function FarmerDashboard() {
+  const user = JSON.parse(localStorage.getItem('user') || 'null')
+  const imageInputRef = useRef(null)
+
   const [products, setProducts] = useState([])
   const [orders, setOrders] = useState([])
 
@@ -47,41 +59,122 @@ function FarmerDashboard() {
   const [saving, setSaving] = useState(false)
   const [deletingProduct, setDeletingProduct] = useState(null)
 
-  const user = JSON.parse(localStorage.getItem('user') || 'null')
+  const [notifications, setNotifications] = useState([])
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [showNotifications, setShowNotifications] = useState(false)
+  const [loadingNotifications, setLoadingNotifications] = useState(false)
+
+  const colors = {
+    dark: '#173D2B',
+    green: '#267344',
+    lightGreen: '#EAF5EC',
+    muted: '#718078',
+    border: '#E8EEE9',
+    background: '#F5F8F5',
+  }
+
+  const cardStyle = {
+    backgroundColor: '#FFFFFF',
+    border: `1px solid ${colors.border}`,
+    borderRadius: '18px',
+    boxShadow: '0 5px 24px rgba(24, 58, 37, 0.045)',
+  }
+
+  const inputStyle = {
+    borderRadius: '10px',
+    padding: '12px 14px',
+    border: '1px solid #DFE8E0',
+    backgroundColor: '#FAFCFA',
+    boxShadow: 'none',
+  }
+
+  const getList = (data) => {
+    if (Array.isArray(data)) return data
+    if (Array.isArray(data?.results)) return data.results
+    return []
+  }
+
+  const fetchProducts = useCallback(async () => {
+    try {
+      const data = await getProduce()
+      setProducts(getList(data))
+    } catch (error) {
+      console.error('Error fetching produce:', error)
+    } finally {
+      setLoadingProducts(false)
+    }
+  }, [])
+
+  const fetchOrders = useCallback(async () => {
+    try {
+      const data = await getOrders()
+      setOrders(getList(data))
+    } catch (error) {
+      console.error('Error fetching orders:', error)
+    } finally {
+      setLoadingOrders(false)
+    }
+  }, [])
+
+  const fetchNotifications = useCallback(async () => {
+    try {
+      setLoadingNotifications(true)
+
+      const [notificationData, countData] = await Promise.all([
+        getNotifications(),
+        getUnreadNotificationCount(),
+      ])
+
+      setNotifications(getList(notificationData))
+
+      const count =
+        typeof countData === 'number'
+          ? countData
+          : countData?.unread_count ?? countData?.count ?? 0
+
+      setUnreadCount(Number(count) || 0)
+    } catch (error) {
+      console.error('Error fetching notifications:', error)
+    } finally {
+      setLoadingNotifications(false)
+    }
+  }, [])
 
   useEffect(() => {
-    const fetchProducts = async () => {
-      try {
-        const data = await getProduce()
-        setProducts(Array.isArray(data) ? data : data.results || [])
-      } catch (error) {
-        console.error('Error fetching produce:', error)
-      } finally {
-        setLoadingProducts(false)
-      }
-    }
-
     fetchProducts()
-  }, [])
+    fetchOrders()
+    fetchNotifications()
 
+    const interval = setInterval(fetchNotifications, 30000)
+
+    return () => clearInterval(interval)
+  }, [fetchProducts, fetchOrders, fetchNotifications])
+
+  // Release temporary image preview URLs when they change.
   useEffect(() => {
-    const fetchOrders = async () => {
-      try {
-        const data = await getOrders()
-        setOrders(Array.isArray(data) ? data : data.results || [])
-      } catch (error) {
-        console.error('Error fetching orders:', error)
-      } finally {
-        setLoadingOrders(false)
+    return () => {
+      if (imagePreview?.startsWith('blob:')) {
+        URL.revokeObjectURL(imagePreview)
       }
     }
-
-    fetchOrders()
-  }, [])
+  }, [imagePreview])
 
   const myProducts = products.filter(
-    (product) => product.farmer_username === user?.username
+    (product) =>
+      product.farmer_username === user?.username ||
+      (
+        user?.id &&
+        Number(product.farmer) === Number(user.id)
+      )
   )
+
+  const pendingOrders = orders.filter(
+    (order) => order.status === 'Pending'
+  ).length
+
+  const completedOrders = orders.filter(
+    (order) => order.status === 'Completed'
+  ).length
 
   const resetForm = () => {
     setName('')
@@ -92,10 +185,15 @@ function FarmerDashboard() {
     setImageFile(null)
     setImagePreview('')
     setEditingProduct(null)
+
+    if (imageInputRef.current) {
+      imageInputRef.current.value = ''
+    }
   }
 
+  // IMAGE SELECTION AND PREVIEW
   const handleImageChange = (event) => {
-    const file = event.target.files[0]
+    const file = event.target.files?.[0]
 
     if (!file) return
 
@@ -105,29 +203,45 @@ function FarmerDashboard() {
       return
     }
 
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Image size must not exceed 5 MB.')
+      event.target.value = ''
+      return
+    }
+
     setImageFile(file)
     setImagePreview(URL.createObjectURL(file))
   }
 
+  // CREATE OR UPDATE PRODUCE
   const handleSubmit = async (event) => {
     event.preventDefault()
 
+    if (!name.trim() || !price || !quantity || !location.trim()) {
+      alert('Please complete all required fields.')
+      return
+    }
+
+    if (!editingProduct && !imageFile) {
+      alert('Please select a photograph of your produce before submitting.')
+      return
+    }
+
     const produceData = new FormData()
 
-    produceData.append(
-      'farmer_name',
-      editingProduct?.farmer_name || user?.username || ''
-    )
-    produceData.append('name', name)
+    produceData.append('farmer_name', user?.username || '')
+    produceData.append('name', name.trim())
     produceData.append('category', category)
+
     produceData.append(
       'description',
       editingProduct?.description ||
         `Fresh ${name.toLowerCase()} available from our farm.`
     )
-    produceData.append('price', Number(price))
-    produceData.append('quantity', Number(quantity))
-    produceData.append('location', location)
+
+    produceData.append('price', price)
+    produceData.append('quantity', quantity)
+    produceData.append('location', location.trim())
 
     if (imageFile) {
       produceData.append('image', imageFile)
@@ -137,34 +251,19 @@ function FarmerDashboard() {
       setSaving(true)
 
       if (editingProduct) {
-        const updatedProduct = await updateProduce(
-          editingProduct.id,
-          produceData
-        )
-
-        setProducts((currentProducts) =>
-          currentProducts.map((product) =>
-            product.id === editingProduct.id
-              ? updatedProduct
-              : product
-          )
-        )
-
-        alert('Produce updated successfully!')
+        await updateProduce(editingProduct.id, produceData)
+        alert('Produce and its details updated successfully!')
       } else {
-        const savedProduct = await createProduce(produceData)
-
-        setProducts((currentProducts) => [
-          savedProduct,
-          ...currentProducts,
-        ])
-
-        alert('Produce added successfully!')
+        await createProduce(produceData)
+        alert('Produce and photograph uploaded successfully!')
       }
 
       resetForm()
+
+      await fetchProducts()
     } catch (error) {
-      alert(error.message || 'Something went wrong. Please try again.')
+      console.error('Produce submission failed:', error)
+      alert(error.message || 'Could not save produce. Please try again.')
     } finally {
       setSaving(false)
     }
@@ -181,9 +280,13 @@ function FarmerDashboard() {
     setImageFile(null)
     setImagePreview(product.image || '')
 
-    window.scrollTo({
-      top: 0,
+    if (imageInputRef.current) {
+      imageInputRef.current.value = ''
+    }
+
+    document.getElementById('produce-form')?.scrollIntoView({
       behavior: 'smooth',
+      block: 'start',
     })
   }
 
@@ -196,19 +299,15 @@ function FarmerDashboard() {
 
     try {
       setDeletingProduct(id)
-
       await deleteProduce(id)
 
-      setProducts((currentProducts) =>
-        currentProducts.filter((product) => product.id !== id)
+      setProducts((current) =>
+        current.filter((product) => product.id !== id)
       )
 
       alert('Produce deleted successfully!')
     } catch (error) {
-      alert(
-        error.message ||
-          'Could not delete this produce. It may already have orders.'
-      )
+      alert(error.message || 'Could not delete this produce.')
     } finally {
       setDeletingProduct(null)
     }
@@ -218,8 +317,8 @@ function FarmerDashboard() {
     try {
       await updateOrderStatus(orderId, newStatus)
 
-      setOrders((currentOrders) =>
-        currentOrders.map((order) =>
+      setOrders((current) =>
+        current.map((order) =>
           order.id === orderId
             ? { ...order, status: newStatus }
             : order
@@ -232,157 +331,107 @@ function FarmerDashboard() {
     }
   }
 
-  const pendingOrders = orders.filter(
-    (order) => order.status === 'Pending'
-  ).length
+  const handleOpenNotifications = async () => {
+    setShowNotifications((current) => !current)
+    await fetchNotifications()
+  }
 
-  const completedOrders = orders.filter(
-    (order) => order.status === 'Completed'
-  ).length
+  const handleMarkAsRead = async (notificationId) => {
+    try {
+      await markNotificationAsRead(notificationId)
+
+      setNotifications((current) =>
+        current.map((notification) =>
+          notification.id === notificationId
+            ? { ...notification, is_read: true }
+            : notification
+        )
+      )
+
+      setUnreadCount((count) => Math.max(0, count - 1))
+    } catch (error) {
+      console.error('Could not mark notification as read:', error)
+    }
+  }
+
+  const handleMarkAllAsRead = async () => {
+    try {
+      await Promise.all(
+        notifications
+          .filter((notification) => !notification.is_read)
+          .map((notification) =>
+            markNotificationAsRead(notification.id)
+          )
+      )
+
+      setNotifications((current) =>
+        current.map((notification) => ({
+          ...notification,
+          is_read: true,
+        }))
+      )
+
+      setUnreadCount(0)
+    } catch (error) {
+      console.error('Could not mark all notifications as read:', error)
+      await fetchNotifications()
+    }
+  }
 
   const getStatusStyle = (status) => {
     switch (status) {
       case 'Accepted':
-        return {
-          backgroundColor: '#E5F5E9',
-          color: '#23743C',
-        }
+        return { backgroundColor: '#E5F5E9', color: '#23743C' }
+
       case 'Completed':
-        return {
-          backgroundColor: '#E8F0FF',
-          color: '#3865B5',
-        }
+        return { backgroundColor: '#E8F0FF', color: '#3865B5' }
+
       case 'Rejected':
-        return {
-          backgroundColor: '#FCEAEA',
-          color: '#C43D3D',
-        }
+        return { backgroundColor: '#FCEAEA', color: '#C43D3D' }
+
       default:
-        return {
-          backgroundColor: '#FFF3D9',
-          color: '#A47717',
-        }
+        return { backgroundColor: '#FFF3D9', color: '#A47717' }
     }
   }
 
-  const colors = {
-    dark: '#173D2B',
-    green: '#267344',
-    lightGreen: '#EAF5EC',
-    muted: '#718078',
-    border: '#E8EEE9',
-    background: '#F5F8F5',
+  const formatDate = (date) => {
+    if (!date) return ''
+
+    const parsed = new Date(date)
+
+    return Number.isNaN(parsed.getTime())
+      ? ''
+      : parsed.toLocaleString()
   }
-
-  const cardStyle = {
-    backgroundColor: '#FFFFFF',
-    border: `1px solid ${colors.border}`,
-    borderRadius: '20px',
-    boxShadow: '0 5px 24px rgba(24, 58, 37, 0.045)',
-  }
-
-  const inputStyle = {
-    borderRadius: '11px',
-    padding: '12px 14px',
-    border: '1px solid #DFE8E0',
-    backgroundColor: '#FAFCFA',
-    boxShadow: 'none',
-  }
-
-  const tableHeadingStyle = {
-    backgroundColor: '#F7FAF7',
-    color: '#718078',
-    fontSize: '12px',
-    fontWeight: 700,
-    letterSpacing: '0.4px',
-    textTransform: 'uppercase',
-    padding: '16px',
-    whiteSpace: 'nowrap',
-  }
-
-  const StatCard = ({ icon, label, value, note, background, iconColor }) => (
-    <div className="col-6 col-xl-3">
-      <div
-        className="h-100 p-3 p-lg-4"
-        style={{
-          ...cardStyle,
-          transition: 'transform 0.2s ease, box-shadow 0.2s ease',
-        }}
-      >
-        <div className="d-flex align-items-center justify-content-between mb-3">
-          <div
-            className="d-flex align-items-center justify-content-center rounded-4"
-            style={{
-              width: 48,
-              height: 48,
-              backgroundColor: background,
-              color: iconColor,
-              fontSize: '21px',
-            }}
-          >
-            {icon}
-          </div>
-          <FaChartLine style={{ color: '#B9C9BD' }} />
-        </div>
-
-        <h2
-          className="fw-bold mb-1"
-          style={{
-            color: colors.dark,
-            fontSize: 'clamp(25px, 3vw, 32px)',
-          }}
-        >
-          {value}
-        </h2>
-
-        <div className="fw-semibold mb-1" style={{ color: '#425B4B' }}>
-          {label}
-        </div>
-
-        <small style={{ color: colors.muted }}>{note}</small>
-      </div>
-    </div>
-  )
 
   const SectionHeader = ({ icon, title, description, badge }) => (
-    <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 p-4 border-bottom"
-      style={{ borderColor: colors.border }}
-    >
+    <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 p-4 border-bottom">
       <div className="d-flex align-items-center gap-3">
         <div
-          className="d-flex align-items-center justify-content-center rounded-3"
+          className="d-flex justify-content-center align-items-center rounded-3"
           style={{
             width: 44,
             height: 44,
             backgroundColor: colors.lightGreen,
             color: colors.green,
-            fontSize: '18px',
+            fontSize: 19,
           }}
         >
           {icon}
         </div>
 
         <div>
-          <h5
-            className="fw-bold mb-1"
-            style={{ color: colors.dark }}
-          >
+          <h5 className="fw-bold mb-1" style={{ color: colors.dark }}>
             {title}
           </h5>
-          <p className="small mb-0 text-secondary">
-            {description}
-          </p>
+          <p className="small text-secondary mb-0">{description}</p>
         </div>
       </div>
 
       {badge && (
         <span
           className="badge rounded-pill px-3 py-2"
-          style={{
-            backgroundColor: '#EDF5EF',
-            color: colors.green,
-            fontSize: '12px',
-          }}
+          style={{ backgroundColor: '#EDF5EF', color: colors.green }}
         >
           {badge}
         </span>
@@ -390,169 +439,343 @@ function FarmerDashboard() {
     </div>
   )
 
+  const StatCard = ({ icon, label, value, note, background, iconColor }) => (
+    <div className="col-6 col-xl-3">
+      <div className="h-100 p-3 p-lg-4" style={cardStyle}>
+        <div className="d-flex justify-content-between align-items-center mb-3">
+          <div
+            className="d-flex justify-content-center align-items-center rounded-4"
+            style={{
+              width: 45,
+              height: 45,
+              backgroundColor: background,
+              color: iconColor,
+              fontSize: 20,
+            }}
+          >
+            {icon}
+          </div>
+          <FaChartLine style={{ color: '#B9C9BD' }} />
+        </div>
+
+        <h2 className="fw-bold mb-1" style={{ color: colors.dark }}>
+          {value}
+        </h2>
+        <div className="fw-semibold mb-1">{label}</div>
+        <small className="text-secondary">{note}</small>
+      </div>
+    </div>
+  )
+
   return (
     <div
+      className="farmer-dashboard"
       style={{
         backgroundColor: colors.background,
         minHeight: '100vh',
-        padding: '30px 0 45px',
+        padding: '28px 0 45px',
+        overflowX: 'hidden',
       }}
     >
-      <div className="container-fluid px-3 px-lg-5">
+      <style>{`
+        .farmer-dashboard,
+        .farmer-dashboard * {
+          box-sizing: border-box;
+        }
 
-        {/* Dashboard Header */}
+        .farmer-dashboard .dashboard-panel {
+          min-width: 0;
+          max-width: 100%;
+        }
+
+        .farmer-dashboard .dashboard-table-wrapper {
+          width: 100%;
+          overflow-x: auto;
+          -webkit-overflow-scrolling: touch;
+        }
+
+        .farmer-dashboard .dashboard-table {
+          min-width: 800px;
+          margin-bottom: 0;
+        }
+
+        .farmer-dashboard .image-upload-zone {
+          display: block;
+          width: 100%;
+          padding: 24px;
+          background: #F8FBF8;
+          border: 2px dashed #9AB99F;
+          border-radius: 14px;
+          cursor: pointer;
+          transition: background 0.2s ease, border-color 0.2s ease;
+        }
+
+        .farmer-dashboard .image-upload-zone:hover {
+          background: #EFF8F0;
+          border-color: #267344;
+        }
+
+        .farmer-dashboard .image-upload-zone input[type="file"] {
+          width: 100%;
+          cursor: pointer;
+        }
+
+        .farmer-dashboard .image-preview {
+          width: 100%;
+          max-width: 260px;
+          height: 180px;
+          object-fit: cover;
+          border-radius: 12px;
+          border: 1px solid #DFE8E0;
+        }
+
+        @media(max-width: 575.98px) {
+          .farmer-dashboard {
+            padding-top: 18px !important;
+          }
+
+          .farmer-dashboard .dashboard-container {
+            padding-left: 14px !important;
+            padding-right: 14px !important;
+          }
+
+          .farmer-dashboard .dashboard-section-header {
+            padding: 16px !important;
+            align-items: flex-start !important;
+          }
+
+          .farmer-dashboard .dashboard-panel-body {
+            padding: 16px !important;
+          }
+
+          .farmer-dashboard .image-upload-zone {
+            padding: 16px;
+          }
+
+          .farmer-dashboard .dashboard-form-actions {
+            display: flex;
+            flex-direction: column;
+          }
+
+          .farmer-dashboard .dashboard-form-actions button {
+            width: 100%;
+          }
+
+          .farmer-dashboard .dashboard-table {
+            min-width: 800px;
+          }
+
+          .farmer-dashboard .notification-dropdown {
+            position: fixed !important;
+            top: 80px !important;
+            right: 12px !important;
+            left: 12px !important;
+            width: auto !important;
+          }
+        }
+      `}</style>
+
+      <div className="container-fluid px-3 px-lg-5 dashboard-container">
+
+        {/* Dashboard heading */}
         <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
           <div>
             <div
               className="small fw-bold mb-2"
-              style={{
-                color: colors.green,
-                letterSpacing: '1.5px',
-                fontSize: '11px',
-              }}
+              style={{ color: colors.green, letterSpacing: '1.5px' }}
             >
               MAVUNOLINK / FARM MANAGEMENT
             </div>
 
-            <h2
-              className="fw-bold mb-1"
-              style={{
-                color: colors.dark,
-                fontSize: 'clamp(25px, 3vw, 32px)',
-              }}
-            >
+            <h2 className="fw-bold mb-1" style={{ color: colors.dark }}>
               Farmer Dashboard
             </h2>
 
-            <p className="mb-0 text-secondary">
-              Welcome back, {user?.username || 'Farmer'}! Here's your farm overview.
+            <p className="text-secondary mb-0">
+              Welcome back, {user?.username || 'Farmer'}! Manage your farm and grow your market.
             </p>
           </div>
 
-          <div
-            className="d-flex align-items-center gap-3 px-3 py-2 bg-white"
-            style={{
-              border: `1px solid ${colors.border}`,
-              borderRadius: '15px',
-            }}
-          >
-            <div
-              className="d-flex align-items-center justify-content-center rounded-circle"
-              style={{
-                width: 44,
-                height: 44,
-                backgroundColor: colors.lightGreen,
-                color: colors.green,
-              }}
-            >
-              <FaUserCircle size={25} />
+          <div className="d-flex align-items-center gap-3">
+            {/* Notifications */}
+            <div className="position-relative">
+              <button
+                type="button"
+                className="btn bg-white position-relative"
+                onClick={handleOpenNotifications}
+                style={{
+                  width: 46,
+                  height: 46,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: 13,
+                  color: colors.dark,
+                }}
+                aria-label="Notifications"
+              >
+                <FaBell />
+
+                {unreadCount > 0 && (
+                  <span className="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotifications && (
+                <>
+                  <div
+                    className="position-fixed top-0 start-0 w-100 h-100"
+                    style={{ zIndex: 1040 }}
+                    onClick={() => setShowNotifications(false)}
+                  />
+
+                  <div
+                    className="notification-dropdown position-absolute bg-white shadow-lg"
+                    style={{
+                      top: 55,
+                      right: 0,
+                      width: 350,
+                      maxWidth: 'calc(100vw - 30px)',
+                      border: `1px solid ${colors.border}`,
+                      borderRadius: 14,
+                      zIndex: 1050,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div className="d-flex justify-content-between align-items-center p-3 border-bottom">
+                      <div>
+                        <strong style={{ color: colors.dark }}>
+                          Notifications
+                        </strong>
+                        <small className="text-secondary d-block">
+                          {unreadCount} unread
+                        </small>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn btn-light btn-sm"
+                        onClick={() => setShowNotifications(false)}
+                      >
+                        <FaTimes />
+                      </button>
+                    </div>
+
+                    {unreadCount > 0 && (
+                      <div className="text-end px-3 py-2">
+                        <button
+                          type="button"
+                          className="btn btn-link btn-sm p-0 text-decoration-none"
+                          onClick={handleMarkAllAsRead}
+                        >
+                          <FaCheck className="me-1" />
+                          Mark all as read
+                        </button>
+                      </div>
+                    )}
+
+                    <div style={{ maxHeight: 330, overflowY: 'auto' }}>
+                      {loadingNotifications ? (
+                        <p className="text-center text-secondary p-4 mb-0">
+                          Loading notifications...
+                        </p>
+                      ) : notifications.length === 0 ? (
+                        <p className="text-center text-secondary p-4 mb-0">
+                          No notifications yet.
+                        </p>
+                      ) : (
+                        notifications.map((notification) => (
+                          <div
+                            key={notification.id}
+                            className="p-3 border-bottom"
+                            style={{
+                              backgroundColor: notification.is_read
+                                ? '#FFFFFF'
+                                : '#F1F8F2',
+                            }}
+                          >
+                            <strong className="small">
+                              {notification.title}
+                            </strong>
+                            <p className="small text-secondary mb-1">
+                              {notification.message}
+                            </p>
+                            <small className="text-secondary">
+                              {formatDate(notification.created_at)}
+                            </small>
+
+                            {!notification.is_read && (
+                              <button
+                                type="button"
+                                className="btn btn-link btn-sm p-0 d-block mt-2"
+                                onClick={() =>
+                                  handleMarkAsRead(notification.id)
+                                }
+                              >
+                                Mark as read
+                              </button>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
-            <div>
-              <div className="fw-bold" style={{ color: colors.dark }}>
-                {user?.username || 'My Farm'}
+            {/* Farmer profile */}
+            <div
+              className="d-flex align-items-center gap-2 bg-white px-3 py-2"
+              style={{
+                border: `1px solid ${colors.border}`,
+                borderRadius: 13,
+              }}
+            >
+              <FaUserCircle size={27} color={colors.green} />
+              <div>
+                <strong className="d-block">{user?.username || 'My Farm'}</strong>
+                <small className="text-secondary">Farmer Account</small>
               </div>
-              <small className="text-secondary">Farmer Account</small>
             </div>
           </div>
         </div>
 
-        {/* Welcome Banner */}
+        {/* Welcome banner */}
         <div
-          className="position-relative overflow-hidden mb-4"
+          className="mb-4 p-4 p-lg-5 text-white"
           style={{
-            background: 'linear-gradient(115deg, #153D2A 0%, #22643B 58%, #39834B 100%)',
-            borderRadius: '22px',
-            padding: '35px 30px',
-            color: '#FFFFFF',
+            background: 'linear-gradient(115deg, #153D2A, #39834B)',
+            borderRadius: 20,
           }}
         >
-          <div className="row align-items-center position-relative">
-            <div className="col-lg-8">
-              <span
-                className="badge rounded-pill px-3 py-2 mb-3"
-                style={{
-                  backgroundColor: 'rgba(255,255,255,0.13)',
-                  color: '#DDF4D8',
-                  letterSpacing: '1px',
-                  fontSize: '10px',
-                }}
-              >
-                <FaSeedling className="me-2" />
-                GROW WITH MAVUNOLINK
-              </span>
+          <span className="badge rounded-pill px-3 py-2 mb-3 text-success bg-white">
+            <FaSeedling className="me-2" />
+            GROW WITH MAVUNOLINK
+          </span>
 
-              <h2
-                className="fw-bold mb-3"
-                style={{
-                  fontSize: 'clamp(25px, 4vw, 36px)',
-                  lineHeight: 1.25,
-                }}
-              >
-                Your farm. Your produce.
-                <br />
-                Your market.
-              </h2>
+          <h2 className="fw-bold mb-2">
+            Your farm. Your produce. Your market.
+          </h2>
 
-              <p
-                className="mb-4"
-                style={{
-                  color: '#D5E9D9',
-                  maxWidth: '550px',
-                  lineHeight: 1.8,
-                }}
-              >
-                Take control of your farm business. Showcase your produce,
-                manage customer orders and grow your market reach.
-              </p>
+          <p className="mb-4" style={{ color: '#D5E9D9', maxWidth: 600 }}>
+            List your fresh produce, upload photographs, manage customer orders
+            and reach more buyers.
+          </p>
 
-              <button
-                type="button"
-                className="btn fw-semibold px-4 py-2"
-                style={{
-                  backgroundColor: '#FFFFFF',
-                  color: '#22643B',
-                  borderRadius: '10px',
-                }}
-                onClick={() =>
-                  document.getElementById('produce-form')?.scrollIntoView({
-                    behavior: 'smooth',
-                  })
-                }
-              >
-                <FaPlus className="me-2" />
-                Add New Produce
-                <FaArrowRight className="ms-2" size={12} />
-              </button>
-            </div>
-
-            <div className="col-lg-4 d-none d-lg-flex justify-content-end">
-              <div
-                className="d-flex align-items-center justify-content-center rounded-circle"
-                style={{
-                  width: 175,
-                  height: 175,
-                  backgroundColor: 'rgba(255,255,255,0.09)',
-                  border: '1px solid rgba(255,255,255,0.15)',
-                  color: '#D8F1C9',
-                }}
-              >
-                <FaTractor size={85} />
-              </div>
-            </div>
-          </div>
-
-          <div
-            className="position-absolute rounded-circle"
-            style={{
-              width: 220,
-              height: 220,
-              right: '-70px',
-              top: '-120px',
-              border: '1px solid rgba(255,255,255,0.08)',
-              pointerEvents: 'none',
-            }}
-          />
+          <button
+            type="button"
+            className="btn fw-semibold px-4 py-2"
+            style={{ color: colors.green, backgroundColor: '#FFFFFF' }}
+            onClick={() =>
+              document.getElementById('produce-form')?.scrollIntoView({
+                behavior: 'smooth',
+              })
+            }
+          >
+            <FaPlus className="me-2" />
+            Add New Produce
+          </button>
         </div>
 
         {/* Statistics */}
@@ -561,7 +784,7 @@ function FarmerDashboard() {
             icon={<FaLeaf />}
             label="Products Listed"
             value={loadingProducts ? '...' : myProducts.length}
-            note="Your active produce listings"
+            note="Your produce listings"
             background="#E7F5E9"
             iconColor="#278047"
           />
@@ -579,7 +802,7 @@ function FarmerDashboard() {
             icon={<FaClock />}
             label="Pending Orders"
             value={loadingOrders ? '...' : pendingOrders}
-            note="Orders awaiting your action"
+            note="Awaiting your action"
             background="#FFF4DF"
             iconColor="#D19A32"
           />
@@ -588,36 +811,32 @@ function FarmerDashboard() {
             icon={<FaCheckCircle />}
             label="Completed Orders"
             value={loadingOrders ? '...' : completedOrders}
-            note="Successfully completed orders"
+            note="Successfully completed"
             background="#E6F5F0"
             iconColor="#248568"
           />
         </div>
 
-        {/* Add / Edit Produce */}
+        {/* PRODUCE FORM */}
         <div
           id="produce-form"
-          className="mb-4 overflow-hidden"
+          className="dashboard-panel mb-4"
           style={cardStyle}
         >
           <SectionHeader
             icon={editingProduct ? <FaEdit /> : <FaPlus />}
-            title={editingProduct ? 'Edit Produce' : 'Add New Produce'}
-            description={
-              editingProduct
-                ? 'Update the details of your produce listing.'
-                : 'Showcase your fresh farm produce to potential buyers.'
-            }
+            title={editingProduct ? 'Edit Produce Listing' : 'Add New Produce'}
+            description="Enter your produce details and upload a photograph."
             badge="PRODUCE MANAGEMENT"
           />
 
-          <div className="p-4 p-lg-4">
-            <form onSubmit={handleSubmit}>
+          <div className="dashboard-panel-body p-4">
+            <form onSubmit={handleSubmit} encType="multipart/form-data">
               <div className="row g-4">
 
                 <div className="col-md-6">
-                  <label className="form-label fw-semibold small" style={{ color: colors.dark }}>
-                    Produce Name
+                  <label className="form-label fw-semibold">
+                    Produce Name *
                   </label>
                   <input
                     type="text"
@@ -631,8 +850,8 @@ function FarmerDashboard() {
                 </div>
 
                 <div className="col-md-6">
-                  <label className="form-label fw-semibold small" style={{ color: colors.dark }}>
-                    Category
+                  <label className="form-label fw-semibold">
+                    Category *
                   </label>
                   <select
                     className="form-select"
@@ -650,8 +869,8 @@ function FarmerDashboard() {
                 </div>
 
                 <div className="col-md-6">
-                  <label className="form-label fw-semibold small" style={{ color: colors.dark }}>
-                    Price (KSh)
+                  <label className="form-label fw-semibold">
+                    Price (KSh) *
                   </label>
                   <input
                     type="number"
@@ -667,14 +886,14 @@ function FarmerDashboard() {
                 </div>
 
                 <div className="col-md-6">
-                  <label className="form-label fw-semibold small" style={{ color: colors.dark }}>
-                    Available Quantity (kg)
+                  <label className="form-label fw-semibold">
+                    Available Quantity (kg) *
                   </label>
                   <input
                     type="number"
                     className="form-control"
                     style={inputStyle}
-                    placeholder="Enter available quantity"
+                    placeholder="Enter quantity"
                     min="1"
                     value={quantity}
                     onChange={(event) => setQuantity(event.target.value)}
@@ -682,122 +901,140 @@ function FarmerDashboard() {
                   />
                 </div>
 
-                {/* Image Upload */}
                 <div className="col-12">
-                  <label className="form-label fw-semibold small" style={{ color: colors.dark }}>
-                    <FaImage className="me-2" style={{ color: colors.green }} />
-                    Produce Image
+                  <label className="form-label fw-semibold">
+                    <FaMapMarkerAlt className="me-2 text-success" />
+                    Farm Location *
+                  </label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    style={inputStyle}
+                    placeholder="e.g. Kerugoya, Kirinyaga"
+                    value={location}
+                    onChange={(event) => setLocation(event.target.value)}
+                    required
+                  />
+                </div>
+
+                {/* CLEARLY VISIBLE IMAGE UPLOAD */}
+                <div className="col-12">
+                  <label className="form-label fw-bold mb-2">
+                    <FaImage className="me-2 text-success" />
+                    Upload Produce Photograph *
                   </label>
 
-                  <div
-                    className="p-3 p-lg-4"
-                    style={{
-                      border: '1px dashed #B8CCBC',
-                      backgroundColor: '#FAFCFA',
-                      borderRadius: '14px',
-                    }}
-                  >
+                  <div className="image-upload-zone">
+                    <div className="text-center mb-3">
+                      <div
+                        className="d-inline-flex justify-content-center align-items-center rounded-circle mb-2"
+                        style={{
+                          width: 62,
+                          height: 62,
+                          backgroundColor: '#E5F3E8',
+                          color: colors.green,
+                        }}
+                      >
+                        <FaCamera size={25} />
+                      </div>
+
+                      <h6 className="fw-bold mb-1">
+                        Choose a photograph of your produce
+                      </h6>
+
+                      <p className="small text-secondary mb-3">
+                        JPG, JPEG, PNG or WebP. Maximum size: 5 MB.
+                      </p>
+                    </div>
+
                     <input
+                      ref={imageInputRef}
+                      id="produce-image"
                       type="file"
                       className="form-control"
-                      style={inputStyle}
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
                       onChange={handleImageChange}
+                      required={!editingProduct}
                     />
 
-                    <small className="text-secondary d-block mt-2">
-                      Select a clear image of your produce from your computer.
-                    </small>
+                    {imageFile && (
+                      <div className="small text-success fw-semibold mt-2">
+                        <FaCheckCircle className="me-2" />
+                        Selected: {imageFile.name}
+                      </div>
+                    )}
 
                     {imagePreview && (
-                      <div className="mt-3">
-                        <p className="small fw-semibold mb-2" style={{ color: colors.dark }}>
-                          Image Preview
+                      <div className="mt-4">
+                        <p className="small fw-bold mb-2">
+                          Photograph Preview
                         </p>
 
                         <img
                           src={imagePreview}
-                          alt="Produce preview"
-                          className="rounded-3"
-                          style={{
-                            width: '190px',
-                            height: '140px',
-                            objectFit: 'cover',
-                            border: '1px solid #DFE8E0',
-                          }}
+                          alt="Selected produce"
+                          className="image-preview"
                         />
+
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger d-block mt-2"
+                          onClick={() => {
+                            setImageFile(null)
+                            setImagePreview('')
+
+                            if (imageInputRef.current) {
+                              imageInputRef.current.value = ''
+                            }
+                          }}
+                        >
+                          <FaTimes className="me-1" />
+                          Remove selected image
+                        </button>
                       </div>
                     )}
                   </div>
+
+                  <small className="text-secondary d-block mt-2">
+                    A clear photograph helps buyers identify your produce.
+                    Select an image from your computer before submitting.
+                  </small>
                 </div>
 
-                <div className="col-12">
-                  <label className="form-label fw-semibold small" style={{ color: colors.dark }}>
-                    Farm Location
-                  </label>
-
-                  <div className="input-group">
-                    <span
-                      className="input-group-text bg-white"
-                      style={{
-                        borderColor: '#DFE8E0',
-                        borderRadius: '11px 0 0 11px',
-                      }}
-                    >
-                      <FaMapMarkerAlt style={{ color: colors.green }} />
-                    </span>
-
-                    <input
-                      type="text"
-                      className="form-control"
-                      style={{
-                        ...inputStyle,
-                        borderRadius: '0 11px 11px 0',
-                      }}
-                      placeholder="e.g. Kerugoya, Kirinyaga"
-                      value={location}
-                      onChange={(event) => setLocation(event.target.value)}
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="col-12 d-flex gap-2 flex-wrap pt-2">
+                <div className="col-12 dashboard-form-actions d-flex flex-wrap gap-2 pt-2">
                   <button
                     type="submit"
-                    className="btn text-white fw-semibold px-4 py-2"
+                    className="btn text-white fw-semibold px-4 py-3"
                     style={{
                       backgroundColor: colors.green,
-                      borderRadius: '10px',
-                      minWidth: '155px',
+                      borderRadius: 10,
+                      minWidth: 190,
                     }}
                     disabled={saving}
                   >
-                    {saving
-                      ? 'Saving...'
-                      : editingProduct
-                        ? (
-                          <>
-                            <FaCheckCircle className="me-2" />
-                            Update Produce
-                          </>
-                        )
-                        : (
-                          <>
-                            <FaPlus className="me-2" />
-                            Add Produce
-                          </>
-                        )}
+                    {saving ? (
+                      <>
+                        <span className="spinner-border spinner-border-sm me-2" />
+                        Saving Produce...
+                      </>
+                    ) : (
+                      <>
+                        <FaUpload className="me-2" />
+                        {editingProduct
+                          ? 'Update Produce'
+                          : 'Upload Produce'}
+                      </>
+                    )}
                   </button>
 
                   {editingProduct && (
                     <button
                       type="button"
-                      className="btn btn-outline-secondary px-4 py-2"
-                      style={{ borderRadius: '10px' }}
+                      className="btn btn-outline-secondary px-4 py-3"
+                      style={{ borderRadius: 10 }}
                       onClick={resetForm}
                     >
-                      Cancel
+                      Cancel Editing
                     </button>
                   )}
                 </div>
@@ -806,8 +1043,24 @@ function FarmerDashboard() {
           </div>
         </div>
 
-        {/* Incoming Orders */}
-        <div className="mb-4 overflow-hidden" style={cardStyle}>
+        {/* Farmer Analytics */}
+        <div className="mb-4">
+          <FarmerAnalytics
+            orders={orders}
+            loading={loadingOrders}
+          />
+        </div>
+
+        {/* Low stock alerts */}
+        <div className="mb-4">
+          <LowStockAlerts
+            products={myProducts}
+            threshold={10}
+          />
+        </div>
+
+        {/* INCOMING ORDERS */}
+        <div className="dashboard-panel mb-4" style={cardStyle}>
           <SectionHeader
             icon={<FaShoppingCart />}
             title="Incoming Orders"
@@ -816,81 +1069,55 @@ function FarmerDashboard() {
           />
 
           {loadingOrders ? (
-            <div className="text-center py-5 text-secondary">
+            <div className="text-center p-5 text-secondary">
               <div className="spinner-border spinner-border-sm text-success me-2" />
               Loading orders...
             </div>
           ) : orders.length === 0 ? (
-            <div className="text-center py-5">
-              <div
-                className="rounded-circle d-flex align-items-center justify-content-center mx-auto mb-3"
-                style={{
-                  width: 70,
-                  height: 70,
-                  backgroundColor: colors.lightGreen,
-                  color: colors.green,
-                }}
-              >
-                <FaShoppingCart size={27} />
-              </div>
-              <h6 className="fw-bold" style={{ color: colors.dark }}>
-                No orders yet
-              </h6>
-              <p className="text-secondary small mb-0">
+            <div className="text-center p-5">
+              <FaShoppingCart size={35} className="text-secondary mb-3" />
+              <h6 className="fw-bold">No orders yet</h6>
+              <p className="small text-secondary mb-0">
                 New orders from buyers will appear here.
               </p>
             </div>
           ) : (
-            <div className="table-responsive">
-              <table className="table align-middle mb-0">
-                <thead>
+            <div className="dashboard-table-wrapper">
+              <table className="table align-middle dashboard-table">
+                <thead className="table-light">
                   <tr>
-                    {[
-                      'Buyer',
-                      'Produce',
-                      'Quantity',
-                      'Total Price',
-                      'Location',
-                      'Status',
-                      'Actions',
-                    ].map((heading) => (
-                      <th key={heading} style={tableHeadingStyle}>
-                        {heading}
-                      </th>
-                    ))}
+                    <th>Buyer</th>
+                    <th>Produce</th>
+                    <th>Quantity</th>
+                    <th>Total Price</th>
+                    <th>Location</th>
+                    <th>Status</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
 
                 <tbody>
                   {orders.map((order) => (
                     <tr key={order.id}>
-                      <td className="px-3 py-3">
-                        <div className="fw-semibold" style={{ color: colors.dark }}>
-                          {order.buyer_name}
-                        </div>
-                        <small className="text-secondary">
+                      <td>
+                        <strong>{order.buyer_name}</strong>
+                        <small className="d-block text-secondary">
                           {order.buyer_phone}
                         </small>
                       </td>
 
-                      <td className="fw-semibold" style={{ color: colors.dark }}>
-                        {order.produce_name}
-                      </td>
+                      <td>{order.produce_name}</td>
 
-                      <td className="text-secondary">
-                        {order.quantity} kg
-                      </td>
+                      <td>{order.quantity} kg</td>
 
-                      <td className="fw-bold" style={{ color: colors.green, whiteSpace: 'nowrap' }}>
+                      <td
+                        className="fw-bold"
+                        style={{ color: colors.green, whiteSpace: 'nowrap' }}
+                      >
                         KSh {Number(order.total_price).toLocaleString()}
                       </td>
 
-                      <td>
-                        <span className="text-secondary small">
-                          <FaMapMarkerAlt className="me-1" style={{ color: colors.green }} />
-                          {order.buyer_location}
-                        </span>
-                      </td>
+                      <td>{order.buyer_location}</td>
 
                       <td>
                         <span
@@ -905,11 +1132,8 @@ function FarmerDashboard() {
                         {order.status === 'Pending' && (
                           <div className="d-flex gap-2">
                             <button
-                              className="btn btn-sm text-white"
-                              style={{
-                                backgroundColor: colors.green,
-                                borderRadius: '8px',
-                              }}
+                              type="button"
+                              className="btn btn-sm btn-success"
                               onClick={() =>
                                 handleStatusUpdate(order.id, 'Accepted')
                               }
@@ -918,8 +1142,8 @@ function FarmerDashboard() {
                             </button>
 
                             <button
+                              type="button"
                               className="btn btn-sm btn-outline-danger"
-                              style={{ borderRadius: '8px' }}
                               onClick={() =>
                                 handleStatusUpdate(order.id, 'Rejected')
                               }
@@ -931,8 +1155,8 @@ function FarmerDashboard() {
 
                         {order.status === 'Accepted' && (
                           <button
+                            type="button"
                             className="btn btn-sm btn-primary"
-                            style={{ borderRadius: '8px' }}
                             onClick={() =>
                               handleStatusUpdate(order.id, 'Completed')
                             }
@@ -941,9 +1165,8 @@ function FarmerDashboard() {
                           </button>
                         )}
 
-                        {(order.status === 'Rejected' ||
-                          order.status === 'Completed') && (
-                          <span className="text-secondary small">
+                        {['Rejected', 'Completed'].includes(order.status) && (
+                          <span className="small text-secondary">
                             No actions
                           </span>
                         )}
@@ -956,97 +1179,63 @@ function FarmerDashboard() {
           )}
         </div>
 
-        {/* My Produce */}
-        <div className="overflow-hidden" style={cardStyle}>
+        {/* MY PRODUCE */}
+        <div className="dashboard-panel" style={cardStyle}>
           <SectionHeader
             icon={<FaBox />}
             title="My Produce"
-            description="Manage the produce you currently have listed on MavunoLink."
+            description="Manage your existing marketplace listings."
             badge={`${myProducts.length} Listings`}
           />
 
           {loadingProducts ? (
-            <div className="text-center py-5 text-secondary">
-              <div className="spinner-border spinner-border-sm text-success me-2" />
+            <div className="text-center p-5 text-secondary">
               Loading produce...
             </div>
           ) : myProducts.length === 0 ? (
-            <div className="text-center py-5">
-              <div
-                className="rounded-circle d-flex align-items-center justify-content-center mx-auto mb-3"
-                style={{
-                  width: 75,
-                  height: 75,
-                  backgroundColor: colors.lightGreen,
-                  color: colors.green,
-                }}
-              >
-                <FaSeedling size={32} />
-              </div>
-
-              <h6 className="fw-bold" style={{ color: colors.dark }}>
-                No produce listed yet
-              </h6>
-
-              <p className="text-secondary small mb-3">
-                Start showcasing your farm produce to potential buyers.
+            <div className="text-center p-5">
+              <FaSeedling size={38} className="text-success mb-3" />
+              <h6 className="fw-bold">No produce listed yet</h6>
+              <p className="text-secondary small">
+                Add your first product using the form above.
               </p>
-
-              <button
-                type="button"
-                className="btn btn-success btn-sm px-3"
-                onClick={() =>
-                  document.getElementById('produce-form')?.scrollIntoView({
-                    behavior: 'smooth',
-                  })
-                }
-              >
-                <FaPlus className="me-2" />
-                Add Your First Produce
-              </button>
             </div>
           ) : (
-            <div className="table-responsive">
-              <table className="table align-middle mb-0">
-                <thead>
+            <div className="dashboard-table-wrapper">
+              <table className="table align-middle dashboard-table">
+                <thead className="table-light">
                   <tr>
-                    {[
-                      'Produce',
-                      'Category',
-                      'Price',
-                      'Quantity',
-                      'Location',
-                      'Actions',
-                    ].map((heading) => (
-                      <th key={heading} style={tableHeadingStyle}>
-                        {heading}
-                      </th>
-                    ))}
+                    <th>Produce</th>
+                    <th>Category</th>
+                    <th>Price</th>
+                    <th>Quantity</th>
+                    <th>Location</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
 
                 <tbody>
                   {myProducts.map((product) => (
                     <tr key={product.id}>
-                      <td className="px-3 py-3">
+                      <td>
                         <div className="d-flex align-items-center gap-3">
                           {product.image ? (
                             <img
                               src={product.image}
                               alt={product.name}
-                              className="rounded-3"
                               style={{
-                                width: 52,
-                                height: 52,
+                                width: 55,
+                                height: 55,
                                 objectFit: 'cover',
+                                borderRadius: 9,
                               }}
                             />
                           ) : (
                             <div
-                              className="rounded-3 d-flex align-items-center justify-content-center"
+                              className="d-flex justify-content-center align-items-center rounded-3"
                               style={{
-                                width: 52,
-                                height: 52,
+                                width: 55,
+                                height: 55,
                                 backgroundColor: colors.lightGreen,
                                 color: colors.green,
                               }}
@@ -1056,52 +1245,29 @@ function FarmerDashboard() {
                           )}
 
                           <div>
-                            <div className="fw-bold" style={{ color: colors.dark }}>
-                              {product.name}
-                            </div>
-                            <small className="text-secondary">
+                            <strong>{product.name}</strong>
+                            <small className="d-block text-secondary">
                               Produce #{product.id}
                             </small>
                           </div>
                         </div>
                       </td>
 
-                      <td>
-                        <span
-                          className="badge rounded-pill px-3 py-2"
-                          style={{
-                            backgroundColor: '#F0F4F0',
-                            color: '#55715C',
-                            fontWeight: 600,
-                          }}
-                        >
-                          {product.category}
-                        </span>
-                      </td>
+                      <td>{product.category}</td>
 
-                      <td className="fw-bold" style={{ color: colors.green, whiteSpace: 'nowrap' }}>
+                      <td className="fw-bold text-success">
                         KSh {Number(product.price).toLocaleString()}
                       </td>
 
-                      <td>
-                        <span className="fw-semibold" style={{ color: colors.dark }}>
-                          {product.quantity} kg
-                        </span>
-                      </td>
+                      <td>{product.quantity} kg</td>
+
+                      <td>{product.location}</td>
 
                       <td>
-                        <span className="text-secondary small">
-                          <FaMapMarkerAlt className="me-1" style={{ color: colors.green }} />
-                          {product.location}
-                        </span>
-                      </td>
-
-                      <td>
-                        <div className="d-flex flex-row gap-2">
+                        <div className="d-flex gap-2">
                           <button
                             type="button"
                             className="btn btn-sm btn-outline-success"
-                            style={{ borderRadius: '8px' }}
                             onClick={() => handleEditProduct(product)}
                           >
                             <FaEdit className="me-1" />
@@ -1111,10 +1277,7 @@ function FarmerDashboard() {
                           <button
                             type="button"
                             className="btn btn-sm btn-outline-danger"
-                            style={{ borderRadius: '8px' }}
-                            onClick={() =>
-                              handleDeleteProduct(product.id)
-                            }
+                            onClick={() => handleDeleteProduct(product.id)}
                             disabled={deletingProduct === product.id}
                           >
                             <FaTrash className="me-1" />
@@ -1132,10 +1295,9 @@ function FarmerDashboard() {
           )}
         </div>
 
-        {/* Footer */}
-        <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-4 px-1">
+        <div className="d-flex justify-content-between flex-wrap gap-2 mt-4">
           <small className="text-secondary">
-            <FaLeaf className="me-2" style={{ color: colors.green }} />
+            <FaLeaf className="me-2 text-success" />
             MavunoLink Farmer Dashboard
           </small>
 
@@ -1143,7 +1305,6 @@ function FarmerDashboard() {
             Growing together, connecting markets.
           </small>
         </div>
-
       </div>
     </div>
   )
