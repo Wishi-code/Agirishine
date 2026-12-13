@@ -27,10 +27,17 @@ urlpatterns = [
         name='produce-detail'
     ),
 
+    # Order creation - support both frontend URLs
     path(
         'orders/',
         views.OrderCreateView.as_view(),
         name='order-create'
+    ),
+
+    path(
+        'orders/create/',
+        views.OrderCreateView.as_view(),
+        name='order-create-alias'
     ),
 
     path(
