@@ -16,6 +16,8 @@ import {
   FaCheckCircle,
 } from 'react-icons/fa'
 
+const API_URL = 'https://agirishine.onrender.com/api'
+
 function Register() {
   const navigate = useNavigate()
 
@@ -49,42 +51,68 @@ function Register() {
     setLoading(true)
 
     try {
-      const response = await fetch(
-        'http://127.0.0.1:8000/api/register/',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(formData),
-        }
-      )
+      const response = await fetch(`${API_URL}/register/`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(formData),
+      })
 
-      const data = await response.json()
+      let data = {}
+
+      try {
+        data = await response.json()
+      } catch {
+        data = {}
+      }
 
       if (!response.ok) {
         const messages = Object.entries(data)
           .map(([field, errors]) => {
             const message = Array.isArray(errors)
               ? errors.join(' ')
-              : String(errors)
+              : typeof errors === 'string'
+                ? errors
+                : JSON.stringify(errors)
 
             return `${field}: ${message}`
           })
           .join(' ')
 
-        throw new Error(messages || 'Registration failed.')
+        throw new Error(
+          messages ||
+          data.detail ||
+          data.message ||
+          'Registration failed. Please check your details and try again.'
+        )
       }
 
-      setSuccess('Account created successfully! Redirecting to login...')
+      setSuccess(
+        'Account created successfully! Redirecting to login...'
+      )
+
+      setFormData({
+        username: '',
+        email: '',
+        password: '',
+        role: 'Farmer',
+        phone: '',
+        location: '',
+      })
 
       setTimeout(() => {
         navigate('/login')
       }, 1500)
 
     } catch (err) {
+      console.error('Registration error:', err)
+
       setError(
-        err.message || 'Unable to connect to the server. Please try again.'
+        err.message === 'Failed to fetch'
+          ? 'Unable to connect to MavunoLink. Please try again when the server is available.'
+          : err.message || 'Unable to connect to the server. Please try again.'
       )
     } finally {
       setLoading(false)
@@ -422,13 +450,19 @@ function Register() {
 
                     {/* Messages */}
                     {error && (
-                      <div className="alert alert-danger rounded-3 border-0 small" role="alert">
+                      <div
+                        className="alert alert-danger rounded-3 border-0 small"
+                        role="alert"
+                      >
                         {error}
                       </div>
                     )}
 
                     {success && (
-                      <div className="alert alert-success rounded-3 border-0 small" role="status">
+                      <div
+                        className="alert alert-success rounded-3 border-0 small"
+                        role="status"
+                      >
                         {success}
                       </div>
                     )}
@@ -470,6 +504,7 @@ function Register() {
                     <small className="text-secondary">
                       By creating an account, you agree to use MavunoLink responsibly.
                     </small>
+
                     <p className="text-secondary small mt-3 mb-0">
                       © {new Date().getFullYear()} MavunoLink. All rights reserved.
                     </p>
