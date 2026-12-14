@@ -21,8 +21,12 @@ import {
   getOrders,
   getNotifications,
   markNotificationAsRead,
-  initiateMpesaPayment,
+  submitMpesaPayment,
 } from '../services/api'
+
+// Set this receiving number in your frontend environment variables.
+const MPESA_RECEIVING_NUMBER =
+  import.meta.env.VITE_MPESA_RECEIVING_NUMBER || ''
 
 function BuyerDashboard() {
   const [orders, setOrders] = useState([])
@@ -33,11 +37,13 @@ function BuyerDashboard() {
   const [notificationOpen, setNotificationOpen] = useState(false)
   const [notificationLoading, setNotificationLoading] = useState(false)
 
-  // M-Pesa states
+  // Manual M-Pesa payment states
   const [paymentPhones, setPaymentPhones] = useState({})
+  const [receiptNumbers, setReceiptNumbers] = useState({})
   const [paymentLoading, setPaymentLoading] = useState({})
   const [paymentMessages, setPaymentMessages] = useState({})
   const [paymentErrors, setPaymentErrors] = useState({})
+  const [paymentStatuses, setPaymentStatuses] = useState({})
 
   useEffect(() => {
     const fetchOrders = async () => {
@@ -74,7 +80,9 @@ function BuyerDashboard() {
   }, [])
 
   const sortedOrders = [...orders].sort(
-    (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+    (a, b) =>
+      new Date(b.created_at || 0) -
+      new Date(a.created_at || 0)
   )
 
   const pendingOrders = orders.filter(
@@ -123,14 +131,40 @@ function BuyerDashboard() {
     }
   }
 
-  // Handle M-Pesa payment
+  // Submit manual M-Pesa transaction code
   const handleMpesaPayment = async (orderId) => {
     const phoneNumber = paymentPhones[orderId]?.trim()
+    const receiptNumber = receiptNumbers[orderId]?.trim().toUpperCase()
+
+    if (!MPESA_RECEIVING_NUMBER) {
+      setPaymentErrors(previous => ({
+        ...previous,
+        [orderId]:
+          'M-Pesa receiving number is not configured. Please contact the administrator.',
+      }))
+      return
+    }
 
     if (!phoneNumber) {
       setPaymentErrors(previous => ({
         ...previous,
-        [orderId]: 'Please enter your M-Pesa phone number.',
+        [orderId]: 'Please enter the phone number used to send money.',
+      }))
+      return
+    }
+
+    if (!receiptNumber) {
+      setPaymentErrors(previous => ({
+        ...previous,
+        [orderId]: 'Please enter your M-Pesa transaction code.',
+      }))
+      return
+    }
+
+    if (receiptNumber.length < 8 || receiptNumber.length > 50) {
+      setPaymentErrors(previous => ({
+        ...previous,
+        [orderId]: 'Please enter a valid M-Pesa transaction code.',
       }))
       return
     }
@@ -151,16 +185,33 @@ function BuyerDashboard() {
     }))
 
     try {
-      const result = await initiateMpesaPayment(orderId, phoneNumber)
+      const result = await submitMpesaPayment(
+        orderId,
+        phoneNumber,
+        receiptNumber
+      )
 
       setPaymentMessages(previous => ({
         ...previous,
-        [orderId]: result.message || 'Payment prompt sent. Check your phone.',
+        [orderId]:
+          result.message ||
+          'Your transaction code has been submitted and is awaiting verification.',
+      }))
+
+      setPaymentStatuses(previous => ({
+        ...previous,
+        [orderId]: 'Pending',
+      }))
+
+      setReceiptNumbers(previous => ({
+        ...previous,
+        [orderId]: '',
       }))
     } catch (err) {
       setPaymentErrors(previous => ({
         ...previous,
-        [orderId]: err.message || 'Unable to initiate M-Pesa payment.',
+        [orderId]:
+          err.message || 'Unable to submit your M-Pesa transaction code.',
       }))
     } finally {
       setPaymentLoading(previous => ({
@@ -217,6 +268,17 @@ function BuyerDashboard() {
       dateStyle: 'medium',
       timeStyle: 'short',
     })
+  }
+
+  const getOrderTotal = (order) => {
+    if (order.total_price !== undefined && order.total_price !== null) {
+      return Number(order.total_price)
+    }
+
+    return (
+      Number(order.quantity || 0) *
+      Number(order.price_at_order || 0)
+    )
   }
 
   const cardStyle = {
@@ -939,166 +1001,271 @@ function BuyerDashboard() {
               </div>
 
               <div className="row g-3">
-                {sortedOrders.map(order => (
-                  <div className="col-12 col-xl-6" key={order.id}>
-                    <div className="order-history-card p-3 p-md-4 h-100">
-                      <div className="d-flex justify-content-between align-items-start gap-2 mb-3">
-                        <div className="d-flex align-items-center gap-3">
-                          <div
-                            className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0"
-                            style={{
-                              width: 48,
-                              height: 48,
-                              backgroundColor: '#EAF5EB',
-                              color: '#287442',
-                            }}
-                          >
-                            <FaLeaf size={21} />
+                {sortedOrders.map(order => {
+                  const total = getOrderTotal(order)
+                  const paymentStatus =
+                    paymentStatuses[order.id] ||
+                    order.payment_status ||
+                    ''
+
+                  return (
+                    <div className="col-12 col-xl-6" key={order.id}>
+                      <div className="order-history-card p-3 p-md-4 h-100">
+
+                        <div className="d-flex justify-content-between align-items-start gap-2 mb-3">
+                          <div className="d-flex align-items-center gap-3">
+                            <div
+                              className="rounded-3 d-flex align-items-center justify-content-center flex-shrink-0"
+                              style={{
+                                width: 48,
+                                height: 48,
+                                backgroundColor: '#EAF5EB',
+                                color: '#287442',
+                              }}
+                            >
+                              <FaLeaf size={21} />
+                            </div>
+
+                            <div>
+                              <h6
+                                className="fw-bold mb-1"
+                                style={{ color: '#234632' }}
+                              >
+                                {order.produce_name || 'Farm produce'}
+                              </h6>
+
+                              <small className="text-secondary">
+                                Farmer: {order.farmer_name || 'Farmer'}
+                              </small>
+                            </div>
                           </div>
 
-                          <div>
-                            <h6
-                              className="fw-bold mb-1"
-                              style={{ color: '#234632' }}
-                            >
-                              {order.produce_name || 'Farm produce'}
-                            </h6>
+                          <span
+                            className={`badge rounded-pill px-3 py-2 ${getStatusBadge(order.status)}`}
+                          >
+                            {order.status}
+                          </span>
+                        </div>
 
+                        <div className="row g-3 py-3 border-top border-bottom">
+                          <div className="col-6">
+                            <small className="text-secondary d-block mb-1">
+                              Quantity
+                            </small>
+                            <span className="fw-bold" style={{ color: '#365843' }}>
+                              {order.quantity} kg
+                            </span>
+                          </div>
+
+                          <div className="col-6">
+                            <small className="text-secondary d-block mb-1">
+                              Total price
+                            </small>
+                            <span className="fw-bold" style={{ color: '#24713E' }}>
+                              KSh {total.toLocaleString('en-KE')}
+                            </span>
+                          </div>
+
+                          <div className="col-12">
                             <small className="text-secondary">
-                              Farmer: {order.farmer_name || 'Farmer'}
+                              <FaCalendarAlt className="me-2" />
+                              Ordered on {formatDate(order.created_at)}
                             </small>
                           </div>
                         </div>
 
-                        <span
-                          className={`badge rounded-pill px-3 py-2 ${getStatusBadge(order.status)}`}
-                        >
-                          {order.status}
-                        </span>
-                      </div>
-
-                      <div className="row g-3 py-3 border-top border-bottom">
-                        <div className="col-6">
-                          <small className="text-secondary d-block mb-1">
-                            Quantity
-                          </small>
-                          <span className="fw-bold" style={{ color: '#365843' }}>
-                            {order.quantity} kg
-                          </span>
-                        </div>
-
-                        <div className="col-6">
-                          <small className="text-secondary d-block mb-1">
-                            Total price
-                          </small>
-                          <span className="fw-bold" style={{ color: '#24713E' }}>
-                            KSh {Number(order.total_price || 0).toLocaleString('en-KE')}
-                          </span>
-                        </div>
-
-                        <div className="col-12">
-                          <small className="text-secondary">
-                            <FaCalendarAlt className="me-2" />
-                            Ordered on {formatDate(order.created_at)}
-                          </small>
-                        </div>
-                      </div>
-
-                      {/* M-Pesa Payment */}
-                      {order.status !== 'Rejected' && (
-                        <div
-                          className="mt-3 p-3 rounded-3"
-                          style={{
-                            backgroundColor: '#F0F8F1',
-                            border: '1px solid #DCEBDD',
-                          }}
-                        >
-                          <div className="d-flex align-items-center gap-2 mb-2">
-                            <FaMobileAlt
-                              size={19}
-                              style={{ color: '#24713E' }}
-                            />
-                            <strong style={{ color: '#173D2B' }}>
-                              Pay with M-Pesa
-                            </strong>
-                          </div>
-
-                          <p className="small text-secondary mb-3">
-                            Enter your M-Pesa number to receive a payment
-                            prompt on your phone.
-                          </p>
-
-                          <div className="input-group mb-2">
-                            <span className="input-group-text bg-white">
-                              +254
-                            </span>
-
-                            <input
-                              type="tel"
-                              className="form-control"
-                              placeholder="7XXXXXXXX"
-                              value={paymentPhones[order.id] || ''}
-                              onChange={(e) =>
-                                setPaymentPhones(previous => ({
-                                  ...previous,
-                                  [order.id]: e.target.value,
-                                }))
-                              }
-                              disabled={paymentLoading[order.id]}
-                            />
-                          </div>
-
-                          {paymentErrors[order.id] && (
-                            <div className="small text-danger mb-2">
-                              {paymentErrors[order.id]}
-                            </div>
-                          )}
-
-                          {paymentMessages[order.id] && (
-                            <div className="alert alert-success py-2 small mb-2">
-                              <FaCheckCircle className="me-2" />
-                              {paymentMessages[order.id]}
-                              <div className="mt-1">
-                                Complete the payment on your phone.
-                              </div>
-                            </div>
-                          )}
-
-                          <button
-                            type="button"
-                            className="btn btn-success w-100 fw-semibold"
-                            onClick={() => handleMpesaPayment(order.id)}
-                            disabled={paymentLoading[order.id]}
+                        {/* Manual M-Pesa Payment */}
+                        {order.status !== 'Rejected' && (
+                          <div
+                            className="mt-3 p-3 rounded-3"
+                            style={{
+                              backgroundColor: '#F0F8F1',
+                              border: '1px solid #DCEBDD',
+                            }}
                           >
-                            {paymentLoading[order.id] ? (
-                              <>
-                                <span className="spinner-border spinner-border-sm me-2" />
-                                Sending payment prompt...
-                              </>
+                            <div className="d-flex align-items-center gap-2 mb-2">
+                              <FaMobileAlt
+                                size={19}
+                                style={{ color: '#24713E' }}
+                              />
+                              <strong style={{ color: '#173D2B' }}>
+                                M-Pesa Send Money
+                              </strong>
+                            </div>
+
+                            {paymentStatus === 'Pending' ||
+                            paymentMessages[order.id] ? (
+                              <div className="alert alert-warning small mb-0">
+                                <strong>
+                                  <FaClock className="me-1" />
+                                  Payment awaiting verification
+                                </strong>
+                                <p className="mb-0 mt-1">
+                                  Your transaction code has been submitted.
+                                  The administrator must confirm receipt before
+                                  your payment is marked successful.
+                                </p>
+                              </div>
+                            ) : paymentStatus === 'Success' ? (
+                              <div className="alert alert-success small mb-0">
+                                <FaCheckCircle className="me-1" />
+                                Payment verified successfully.
+                              </div>
                             ) : (
                               <>
-                                <FaMobileAlt className="me-2" />
-                                Pay with M-Pesa
+                                <p className="small text-secondary mb-3">
+                                  Send the exact order amount using M-Pesa
+                                  Send Money, then submit your transaction code.
+                                </p>
+
+                                {!MPESA_RECEIVING_NUMBER ? (
+                                  <div className="alert alert-danger small mb-0">
+                                    The M-Pesa receiving number has not been
+                                    configured yet. Please contact the
+                                    administrator.
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="bg-white rounded-3 p-3 mb-3">
+                                      <small className="text-secondary d-block">
+                                        Send money to this M-Pesa number
+                                      </small>
+
+                                      <div className="d-flex justify-content-between align-items-center gap-2">
+                                        <strong
+                                          className="fs-5"
+                                          style={{ color: '#24713E' }}
+                                        >
+                                          {MPESA_RECEIVING_NUMBER}
+                                        </strong>
+
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm btn-outline-success"
+                                          onClick={() => {
+                                            navigator.clipboard?.writeText(
+                                              MPESA_RECEIVING_NUMBER
+                                            )
+                                          }}
+                                        >
+                                          Copy
+                                        </button>
+                                      </div>
+
+                                      <hr />
+
+                                      <small className="text-secondary d-block">
+                                        Amount to send
+                                      </small>
+                                      <strong
+                                        className="fs-4"
+                                        style={{ color: '#173D2B' }}
+                                      >
+                                        KSh {total.toLocaleString('en-KE')}
+                                      </strong>
+
+                                      <small className="d-block text-secondary mt-2">
+                                        Payment reference: Order #{order.id}
+                                      </small>
+                                    </div>
+
+                                    <div className="mb-2">
+                                      <label
+                                        className="form-label small fw-semibold"
+                                        htmlFor={`phone-${order.id}`}
+                                      >
+                                        Your M-Pesa phone number
+                                      </label>
+
+                                      <input
+                                        id={`phone-${order.id}`}
+                                        type="tel"
+                                        className="form-control"
+                                        placeholder="07XXXXXXXX or 2547XXXXXXXX"
+                                        value={paymentPhones[order.id] || ''}
+                                        onChange={e =>
+                                          setPaymentPhones(previous => ({
+                                            ...previous,
+                                            [order.id]: e.target.value,
+                                          }))
+                                        }
+                                        disabled={paymentLoading[order.id]}
+                                      />
+                                    </div>
+
+                                    <div className="mb-3">
+                                      <label
+                                        className="form-label small fw-semibold"
+                                        htmlFor={`receipt-${order.id}`}
+                                      >
+                                        M-Pesa transaction code
+                                      </label>
+
+                                      <input
+                                        id={`receipt-${order.id}`}
+                                        type="text"
+                                        className="form-control text-uppercase"
+                                        placeholder="e.g. QWE123ABC"
+                                        value={receiptNumbers[order.id] || ''}
+                                        onChange={e =>
+                                          setReceiptNumbers(previous => ({
+                                            ...previous,
+                                            [order.id]: e.target.value.toUpperCase(),
+                                          }))
+                                        }
+                                        disabled={paymentLoading[order.id]}
+                                      />
+                                    </div>
+
+                                    {paymentErrors[order.id] && (
+                                      <div className="alert alert-danger py-2 small">
+                                        {paymentErrors[order.id]}
+                                      </div>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      className="btn btn-success w-100 fw-semibold"
+                                      onClick={() =>
+                                        handleMpesaPayment(order.id)
+                                      }
+                                      disabled={paymentLoading[order.id]}
+                                    >
+                                      {paymentLoading[order.id] ? (
+                                        <>
+                                          <span className="spinner-border spinner-border-sm me-2" />
+                                          Submitting transaction...
+                                        </>
+                                      ) : (
+                                        <>
+                                          <FaCheckCircle className="me-2" />
+                                          Submit Transaction Code
+                                        </>
+                                      )}
+                                    </button>
+
+                                    <small className="d-block text-secondary mt-2">
+                                      Your payment will remain pending until
+                                      an administrator verifies the transaction.
+                                    </small>
+                                  </>
+                                )}
                               </>
                             )}
-                          </button>
+                          </div>
+                        )}
 
-                          <small className="d-block text-secondary mt-2">
-                            M-Pesa sandbox test payment.
+                        <div className="pt-3">
+                          <small className="fw-bold" style={{ color: '#365843' }}>
+                            ORDER PROGRESS
                           </small>
+
+                          {renderOrderTracking(order.status)}
                         </div>
-                      )}
-
-                      <div className="pt-3">
-                        <small className="fw-bold" style={{ color: '#365843' }}>
-                          ORDER PROGRESS
-                        </small>
-
-                        {renderOrderTracking(order.status)}
                       </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           )}

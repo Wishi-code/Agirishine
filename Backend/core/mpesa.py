@@ -1,10 +1,43 @@
 
 import base64
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import requests
 from django.conf import settings
 from requests.auth import HTTPBasicAuth
+
+
+def normalize_mpesa_phone(phone_number):
+    phone = (
+        str(phone_number)
+        .strip()
+        .replace(" ", "")
+        .replace("-", "")
+    )
+
+    if phone.startswith("+"):
+        phone = phone[1:]
+
+    if phone.startswith("0") and len(phone) == 10:
+        phone = "254" + phone[1:]
+
+    elif phone.startswith("7") and len(phone) == 9:
+        phone = "254" + phone
+
+    elif phone.startswith("1") and len(phone) == 9:
+        phone = "254" + phone
+
+    if not (
+        phone.startswith("254")
+        and len(phone) == 12
+        and phone.isdigit()
+    ):
+        raise ValueError(
+            "Enter a valid Kenyan M-Pesa phone number."
+        )
+
+    return phone
 
 
 def get_mpesa_access_token():
@@ -23,15 +56,21 @@ def get_mpesa_access_token():
         response = requests.get(
             url,
             params={"grant_type": "client_credentials"},
-            auth=HTTPBasicAuth(consumer_key, consumer_secret),
+            auth=HTTPBasicAuth(
+                consumer_key,
+                consumer_secret
+            ),
             timeout=30
         )
+
         response.raise_for_status()
 
         token = response.json().get("access_token")
 
         if not token:
-            raise RuntimeError("No access token returned by Daraja.")
+            raise RuntimeError(
+                "No access token returned by Daraja."
+            )
 
         return token
 
@@ -51,13 +90,16 @@ def initiate_stk_push(phone_number, amount, account_reference):
             "Daraja shortcode, passkey, or callback URL is missing."
         )
 
-    # STK Push accepts whole-number KSh amounts.
+    phone_number = normalize_mpesa_phone(phone_number)
+
     if amount <= 0 or amount != int(amount):
         raise ValueError(
             "M-Pesa payment amount must be a positive whole number."
         )
 
-    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    timestamp = datetime.now(
+        ZoneInfo("Africa/Nairobi")
+    ).strftime("%Y%m%d%H%M%S")
 
     password_string = f"{shortcode}{passkey}{timestamp}"
 
@@ -98,7 +140,20 @@ def initiate_stk_push(phone_number, amount, account_reference):
         )
 
         response.raise_for_status()
-        return response.json()
+        result = response.json()
+
+        if result.get("ResponseCode") != "0":
+            raise RuntimeError(
+                result.get(
+                    "errorMessage",
+                    result.get(
+                        "ResponseDescription",
+                        "Safaricom rejected the STK Push request."
+                    )
+                )
+            )
+
+        return result
 
     except requests.RequestException as error:
         raise RuntimeError(

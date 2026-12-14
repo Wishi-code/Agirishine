@@ -117,15 +117,11 @@ const apiRequest = async (endpoint, options = {}, retry = true) => {
     ...options.headers,
   };
 
-  const makeRequest = async () => {
-    return fetch(`${API_URL}${endpoint}`, {
+  try {
+    let response = await fetch(`${API_URL}${endpoint}`, {
       ...options,
       headers,
     });
-  };
-
-  try {
-    let response = await makeRequest();
 
     // Refresh expired access token and retry once
     if (response.status === 401 && retry) {
@@ -138,8 +134,10 @@ const apiRequest = async (endpoint, options = {}, retry = true) => {
           ...options,
           headers,
         });
-      } catch (error) {
-        throw new Error('Your session has expired. Please log in again.');
+      } catch {
+        throw new Error(
+          'Your session has expired. Please log in again.'
+        );
       }
     }
 
@@ -148,7 +146,30 @@ const apiRequest = async (endpoint, options = {}, retry = true) => {
     console.error(`API request failed (${endpoint}):`, error);
     throw error;
   }
-}; 
+};
+
+// PROFILE
+
+export const getProfile = async () => {
+  const response = await apiRequest('/profile/');
+
+  return handleResponse(
+    response,
+    'Failed to fetch your profile.'
+  );
+};
+
+export const updateProfile = async (profileData) => {
+  const response = await apiRequest('/profile/', {
+    method: 'PATCH',
+    body: JSON.stringify(profileData),
+  });
+
+  return handleResponse(
+    response,
+    'Failed to update your profile.'
+  );
+};
 
 // PRODUCE
 
@@ -242,19 +263,24 @@ export const markNotificationAsRead = async (notificationId) => {
   return handleResponse(response, 'Failed to mark notification as read.');
 };
 
-// M-PESA PAYMENTS
+// M-PESA MANUAL SEND MONEY PAYMENTS
 
-export const initiateMpesaPayment = async (orderId, phoneNumber) => {
+export const submitMpesaPayment = async (
+  orderId,
+  phoneNumber,
+  receiptNumber
+) => {
   const response = await apiRequest('/payments/mpesa/', {
     method: 'POST',
     body: JSON.stringify({
       order_id: orderId,
       phone_number: phoneNumber,
+      mpesa_receipt_number: receiptNumber,
     }),
   });
 
   return handleResponse(
     response,
-    'Failed to initiate M-Pesa payment.'
+    'Failed to submit M-Pesa transaction code.'
   );
 };

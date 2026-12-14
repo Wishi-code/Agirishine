@@ -19,6 +19,8 @@ import {
   FaCheck,
   FaUpload,
   FaCamera,
+  FaMobileAlt,
+  FaSave,
 } from 'react-icons/fa'
 
 import FarmerAnalytics from '../components/FarmerAnalytics'
@@ -34,6 +36,8 @@ import {
   getNotifications,
   getUnreadNotificationCount,
   markNotificationAsRead,
+  getProfile,
+  updateProfile,
 } from '../services/api'
 
 function FarmerDashboard() {
@@ -63,6 +67,13 @@ function FarmerDashboard() {
   const [unreadCount, setUnreadCount] = useState(0)
   const [showNotifications, setShowNotifications] = useState(false)
   const [loadingNotifications, setLoadingNotifications] = useState(false)
+
+  // FARMER M-PESA PROFILE
+  const [mpesaNumber, setMpesaNumber] = useState('')
+  const [loadingProfile, setLoadingProfile] = useState(true)
+  const [savingMpesa, setSavingMpesa] = useState(false)
+  const [mpesaMessage, setMpesaMessage] = useState('')
+  const [mpesaError, setMpesaError] = useState('')
 
   const colors = {
     dark: '#173D2B',
@@ -140,15 +151,34 @@ function FarmerDashboard() {
     }
   }, [])
 
+  const fetchProfile = useCallback(async () => {
+    try {
+      setLoadingProfile(true)
+      const data = await getProfile()
+      setMpesaNumber(data?.mpesa_number || '')
+    } catch (error) {
+      console.error('Error fetching farmer profile:', error)
+      setMpesaError(error.message || 'Could not load your profile.')
+    } finally {
+      setLoadingProfile(false)
+    }
+  }, [])
+
   useEffect(() => {
     fetchProducts()
     fetchOrders()
     fetchNotifications()
+    fetchProfile()
 
     const interval = setInterval(fetchNotifications, 30000)
 
     return () => clearInterval(interval)
-  }, [fetchProducts, fetchOrders, fetchNotifications])
+  }, [
+    fetchProducts,
+    fetchOrders,
+    fetchNotifications,
+    fetchProfile,
+  ])
 
   // Release temporary image preview URLs when they change.
   useEffect(() => {
@@ -158,6 +188,44 @@ function FarmerDashboard() {
       }
     }
   }, [imagePreview])
+
+  // SAVE FARMER M-PESA NUMBER
+  const handleSaveMpesa = async (event) => {
+    event.preventDefault()
+
+    setMpesaMessage('')
+    setMpesaError('')
+
+    const cleanedNumber = mpesaNumber.trim().replace(/\s+/g, '')
+
+    const validKenyanNumber =
+      /^(?:\+254|254|0)7\d{8}$/.test(cleanedNumber) ||
+      /^(?:\+254|254|0)1\d{8}$/.test(cleanedNumber)
+
+    if (!validKenyanNumber) {
+      setMpesaError(
+        'Enter a valid Kenyan M-Pesa number, e.g. 0712345678 or 254712345678.'
+      )
+      return
+    }
+
+    try {
+      setSavingMpesa(true)
+
+      const data = await updateProfile({
+        mpesa_number: cleanedNumber,
+      })
+
+      setMpesaNumber(data?.mpesa_number || cleanedNumber)
+      setMpesaMessage('Your M-Pesa receiving number has been saved successfully.')
+    } catch (error) {
+      setMpesaError(
+        error.message || 'Could not save your M-Pesa number. Please try again.'
+      )
+    } finally {
+      setSavingMpesa(false)
+    }
+  }
 
   const myProducts = products.filter(
     (product) =>
@@ -259,7 +327,6 @@ function FarmerDashboard() {
       }
 
       resetForm()
-
       await fetchProducts()
     } catch (error) {
       console.error('Produce submission failed:', error)
@@ -539,11 +606,6 @@ function FarmerDashboard() {
             padding-right: 14px !important;
           }
 
-          .farmer-dashboard .dashboard-section-header {
-            padding: 16px !important;
-            align-items: flex-start !important;
-          }
-
           .farmer-dashboard .dashboard-panel-body {
             padding: 16px !important;
           }
@@ -577,7 +639,7 @@ function FarmerDashboard() {
 
       <div className="container-fluid px-3 px-lg-5 dashboard-container">
 
-        {/* Dashboard heading */}
+        {/* DASHBOARD HEADING */}
         <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
           <div>
             <div
@@ -597,7 +659,6 @@ function FarmerDashboard() {
           </div>
 
           <div className="d-flex align-items-center gap-3">
-            {/* Notifications */}
             <div className="position-relative">
               <button
                 type="button"
@@ -724,7 +785,6 @@ function FarmerDashboard() {
               )}
             </div>
 
-            {/* Farmer profile */}
             <div
               className="d-flex align-items-center gap-2 bg-white px-3 py-2"
               style={{
@@ -741,7 +801,7 @@ function FarmerDashboard() {
           </div>
         </div>
 
-        {/* Welcome banner */}
+        {/* WELCOME BANNER */}
         <div
           className="mb-4 p-4 p-lg-5 text-white"
           style={{
@@ -778,7 +838,7 @@ function FarmerDashboard() {
           </button>
         </div>
 
-        {/* Statistics */}
+        {/* STATISTICS */}
         <div className="row g-3 g-lg-4 mb-4">
           <StatCard
             icon={<FaLeaf />}
@@ -817,6 +877,117 @@ function FarmerDashboard() {
           />
         </div>
 
+        {/* FARMER M-PESA SETTINGS */}
+        <div className="dashboard-panel mb-4" style={cardStyle}>
+          <SectionHeader
+            icon={<FaMobileAlt />}
+            title="M-Pesa Receiving Details"
+            description="Set the personal M-Pesa number buyers should use to pay you."
+            badge="PAYMENT SETTINGS"
+          />
+
+          <div className="dashboard-panel-body p-4">
+            <div
+              className="p-3 p-md-4 mb-4"
+              style={{
+                backgroundColor: '#F0F8F1',
+                border: '1px solid #DDEDE0',
+                borderRadius: 13,
+              }}
+            >
+              <div className="d-flex align-items-start gap-3">
+                <FaMobileAlt
+                  size={24}
+                  className="mt-1"
+                  style={{ color: colors.green }}
+                />
+                <div>
+                  <strong style={{ color: colors.dark }}>
+                    Receive payments directly from buyers
+                  </strong>
+                  <p className="small text-secondary mb-0 mt-1">
+                    Enter the M-Pesa number registered to your account.
+                    Buyers will see this number when placing orders for your produce.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveMpesa}>
+              <div className="row g-3 align-items-end">
+                <div className="col-lg-8">
+                  <label className="form-label fw-semibold">
+                    Your M-Pesa Phone Number
+                  </label>
+
+                  <input
+                    type="tel"
+                    className="form-control"
+                    style={inputStyle}
+                    placeholder="e.g. 0712345678 or 254712345678"
+                    value={mpesaNumber}
+                    onChange={(event) => {
+                      setMpesaNumber(event.target.value)
+                      setMpesaMessage('')
+                      setMpesaError('')
+                    }}
+                    disabled={loadingProfile || savingMpesa}
+                    required
+                  />
+
+                  <small className="text-secondary d-block mt-2">
+                    Use a valid Kenyan Safaricom number, including your
+                    07 or 01 number.
+                  </small>
+                </div>
+
+                <div className="col-lg-4">
+                  <button
+                    type="submit"
+                    className="btn text-white fw-semibold w-100 py-3"
+                    style={{
+                      backgroundColor: colors.green,
+                      borderRadius: 10,
+                    }}
+                    disabled={loadingProfile || savingMpesa}
+                  >
+                    {savingMpesa ? (
+                      <>
+                        <span className="spinner-border spinner-border-sm me-2" />
+                        Saving...
+                      </>
+                    ) : (
+                      <>
+                        <FaSave className="me-2" />
+                        Save M-Pesa Number
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {loadingProfile && (
+                <p className="small text-secondary mt-3 mb-0">
+                  Loading your saved payment details...
+                </p>
+              )}
+
+              {mpesaMessage && (
+                <div className="alert alert-success mt-3 mb-0">
+                  <FaCheckCircle className="me-2" />
+                  {mpesaMessage}
+                </div>
+              )}
+
+              {mpesaError && (
+                <div className="alert alert-danger mt-3 mb-0">
+                  {mpesaError}
+                </div>
+              )}
+            </form>
+          </div>
+        </div>
+
         {/* PRODUCE FORM */}
         <div
           id="produce-form"
@@ -833,7 +1004,6 @@ function FarmerDashboard() {
           <div className="dashboard-panel-body p-4">
             <form onSubmit={handleSubmit} encType="multipart/form-data">
               <div className="row g-4">
-
                 <div className="col-md-6">
                   <label className="form-label fw-semibold">
                     Produce Name *
@@ -917,7 +1087,6 @@ function FarmerDashboard() {
                   />
                 </div>
 
-                {/* CLEARLY VISIBLE IMAGE UPLOAD */}
                 <div className="col-12">
                   <label className="form-label fw-bold mb-2">
                     <FaImage className="me-2 text-success" />
@@ -1043,7 +1212,7 @@ function FarmerDashboard() {
           </div>
         </div>
 
-        {/* Farmer Analytics */}
+        {/* FARMER ANALYTICS */}
         <div className="mb-4">
           <FarmerAnalytics
             orders={orders}
@@ -1051,7 +1220,7 @@ function FarmerDashboard() {
           />
         </div>
 
-        {/* Low stock alerts */}
+        {/* LOW STOCK ALERTS */}
         <div className="mb-4">
           <LowStockAlerts
             products={myProducts}
@@ -1107,7 +1276,6 @@ function FarmerDashboard() {
                       </td>
 
                       <td>{order.produce_name}</td>
-
                       <td>{order.quantity} kg</td>
 
                       <td
@@ -1260,7 +1428,6 @@ function FarmerDashboard() {
                       </td>
 
                       <td>{product.quantity} kg</td>
-
                       <td>{product.location}</td>
 
                       <td>

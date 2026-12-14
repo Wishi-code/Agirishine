@@ -1,5 +1,5 @@
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from django.db import transaction
 
@@ -11,6 +11,7 @@ from rest_framework.permissions import (
     IsAuthenticated,
     IsAuthenticatedOrReadOnly,
 )
+from rest_framework.exceptions import PermissionDenied
 
 from .models import (
     Produce,
@@ -33,10 +34,8 @@ from .order_serializers import (
 )
 
 from .payment_serializers import PaymentSerializer
-from .mpesa import initiate_stk_push
 
 
-# Helper function to get the logged-in user's role
 def get_user_role(user):
     try:
         return user.profile.role
@@ -57,15 +56,37 @@ class UserProfileView(APIView):
     def get(self, request):
         try:
             profile = UserProfile.objects.get(user=request.user)
-            serializer = UserProfileSerializer(profile)
-
-            return Response(serializer.data)
+            return Response(UserProfileSerializer(profile).data)
 
         except UserProfile.DoesNotExist:
             return Response(
                 {'error': 'User profile not found.'},
                 status=status.HTTP_404_NOT_FOUND
             )
+
+    def patch(self, request):
+        try:
+            profile = UserProfile.objects.get(user=request.user)
+
+        except UserProfile.DoesNotExist:
+            return Response(
+                {'error': 'User profile not found.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = UserProfileSerializer(
+            profile,
+            data=request.data,
+            partial=True
+        )
+
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+
+        return Response({
+            'message': 'Profile updated successfully.',
+            'profile': serializer.data
+        })
 
 
 # Produce marketplace
@@ -76,7 +97,6 @@ class ProduceListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         if get_user_role(self.request.user) != 'Farmer':
-            from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied(
                 'Only registered farmers can add produce.'
             )
@@ -101,7 +121,6 @@ class ProduceDetailView(generics.RetrieveUpdateDestroyAPIView):
             or produce.farmer != request.user
             or get_user_role(request.user) != 'Farmer'
         ):
-            from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied(
                 'You can only edit your own produce listings.'
             )
@@ -116,7 +135,6 @@ class ProduceDetailView(generics.RetrieveUpdateDestroyAPIView):
             or produce.farmer != request.user
             or get_user_role(request.user) != 'Farmer'
         ):
-            from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied(
                 'You can only delete your own produce listings.'
             )
@@ -147,7 +165,6 @@ class OrderCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         if get_user_role(self.request.user) != 'Buyer':
-            from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied(
                 'Only registered buyers can place orders.'
             )
@@ -183,7 +200,6 @@ class OrderStatusUpdateView(generics.UpdateAPIView):
 
     def update(self, request, *args, **kwargs):
         order = self.get_object()
-
         new_status = request.data.get('status')
 
         allowed_statuses = [
@@ -199,7 +215,6 @@ class OrderStatusUpdateView(generics.UpdateAPIView):
             )
 
         previous_status = order.status
-
         order.status = new_status
         order.save(update_fields=['status'])
 
@@ -235,7 +250,7 @@ class OrderStatusUpdateView(generics.UpdateAPIView):
         })
 
 
-# Notifications for farmers and buyers
+# Notifications
 class NotificationListView(generics.ListAPIView):
     serializer_class = NotificationSerializer
     permission_classes = [IsAuthenticated]
@@ -257,17 +272,15 @@ class UnreadNotificationCountView(APIView):
         if get_user_role(request.user) not in ['Farmer', 'Buyer']:
             return Response({'unread_count': 0})
 
-        unread_count = Notification.objects.filter(
+        count = Notification.objects.filter(
             user=request.user,
             is_read=False
         ).count()
 
-        return Response({
-            'unread_count': unread_count
-        })
+        return Response({'unread_count': count})
 
 
-# Mark a notification as read
+# Mark notification as read
 class NotificationMarkReadView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -303,36 +316,42 @@ class NotificationMarkReadView(APIView):
         })
 
 
-# M-Pesa payment initiation
+# Manual M-Pesa Send Money payment
 class MpesaPaymentView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
         if get_user_role(request.user) != 'Buyer':
             return Response(
-                {
-                    'error': (
-                        'Only registered buyers can make payments.'
-                    )
-                },
+                {'error': 'Only registered buyers can make payments.'},
                 status=status.HTTP_403_FORBIDDEN
             )
 
         order_id = request.data.get('order_id')
-        phone_number = request.data.get('phone_number')
+        phone_number = str(
+            request.data.get('phone_number', '')
+        ).strip()
 
-        if not order_id or not phone_number:
+        receipt_number = str(
+            request.data.get('mpesa_receipt_number', '')
+        ).strip().upper()
+
+        if not order_id or not phone_number or not receipt_number:
             return Response(
                 {
                     'error': (
-                        'Order ID and M-Pesa phone number are required.'
+                        'Order ID, phone number and M-Pesa '
+                        'transaction code are required.'
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         try:
-            order = Order.objects.get(
+            order = Order.objects.select_related(
+                'produce',
+                'produce__farmer'
+            ).get(
                 id=order_id,
                 buyer=request.user
             )
@@ -353,17 +372,48 @@ class MpesaPaymentView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        farmer = order.produce.farmer
+
+        if not farmer:
+            return Response(
+                {'error': 'The farmer for this order could not be found.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            farmer_profile = farmer.profile
+        except UserProfile.DoesNotExist:
+            return Response(
+                {'error': 'The farmer has not configured an M-Pesa number.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        receiving_number = farmer_profile.mpesa_number.strip()
+
+        if not receiving_number:
+            return Response(
+                {
+                    'error': (
+                        'This farmer has not added an M-Pesa '
+                        'receiving number yet.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Normalize buyer's phone number
         phone_number = (
-            phone_number.strip()
-            .replace(' ', '')
-            .replace('-', '')
+            phone_number.replace(' ', '').replace('-', '')
         )
+
+        if phone_number.startswith('+'):
+            phone_number = phone_number[1:]
 
         if phone_number.startswith('0') and len(phone_number) == 10:
             phone_number = '254' + phone_number[1:]
 
-        elif phone_number.startswith('+254'):
-            phone_number = phone_number[1:]
+        elif phone_number.startswith(('7', '1')) and len(phone_number) == 9:
+            phone_number = '254' + phone_number
 
         if not (
             phone_number.startswith('254')
@@ -371,269 +421,127 @@ class MpesaPaymentView(APIView):
             and phone_number.isdigit()
         ):
             return Response(
+                {'error': 'Enter a valid Kenyan M-Pesa phone number.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Normalize farmer's receiving number
+        receiving_number = (
+            receiving_number.replace(' ', '').replace('-', '')
+        )
+
+        if receiving_number.startswith('+'):
+            receiving_number = receiving_number[1:]
+
+        if receiving_number.startswith('0') and len(receiving_number) == 10:
+            receiving_number = '254' + receiving_number[1:]
+
+        elif receiving_number.startswith(('7', '1')) and len(receiving_number) == 9:
+            receiving_number = '254' + receiving_number
+
+        if not (
+            receiving_number.startswith('254')
+            and len(receiving_number) == 12
+            and receiving_number.isdigit()
+        ):
+            return Response(
                 {
                     'error': (
-                        'Enter a valid Kenyan M-Pesa phone number.'
+                        'The farmer has entered an invalid '
+                        'M-Pesa receiving number.'
                     )
                 },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if len(receipt_number) < 8 or len(receipt_number) > 50:
+            return Response(
+                {'error': 'Enter a valid M-Pesa transaction code.'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         amount = Decimal(order.quantity) * order.price_at_order
 
-        if (
-            amount <= 0
-            or amount != amount.to_integral_value()
-        ):
+        if amount <= 0 or amount != amount.to_integral_value():
             return Response(
                 {
                     'error': (
-                        'This order total must be a positive whole '
-                        'number of Kenya shillings for M-Pesa payment.'
+                        'Order total must be a positive whole number.'
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        existing_payment = Payment.objects.filter(
-            order=order,
-            status='Pending'
-        ).first()
+        with transaction.atomic():
+            if Payment.objects.filter(
+                order=order,
+                status='Success'
+            ).exists():
+                return Response(
+                    {'error': 'This order has already been paid.'},
+                    status=status.HTTP_409_CONFLICT
+                )
 
-        if existing_payment:
-            return Response(
-                {
-                    'error': (
-                        'A payment is already pending for this order. '
-                        'Please wait for its result.'
-                    )
-                },
-                status=status.HTTP_409_CONFLICT
+            if Payment.objects.filter(
+                order=order,
+                status='Pending'
+            ).exists():
+                return Response(
+                    {
+                        'error': (
+                            'A payment is already awaiting verification '
+                            'for this order.'
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            if Payment.objects.filter(
+                mpesa_receipt_number__iexact=receipt_number
+            ).exists():
+                return Response(
+                    {
+                        'error': (
+                            'This M-Pesa transaction code '
+                            'has already been submitted.'
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT
+                )
+
+            payment = Payment.objects.create(
+                order=order,
+                phone_number=phone_number,
+                farmer_mpesa_number=receiving_number,
+                amount=amount,
+                mpesa_receipt_number=receipt_number,
+                status='Pending',
+                result_description=(
+                    'Awaiting administrator verification.'
+                )
             )
 
-        if Payment.objects.filter(
-            order=order,
-            status='Success'
-        ).exists():
-            return Response(
-                {
-                    'error': 'This order has already been paid.'
-                },
-                status=status.HTTP_409_CONFLICT
-            )
-
-        payment = Payment.objects.create(
-            order=order,
-            phone_number=phone_number,
-            amount=amount
+        return Response(
+            {
+                'message': (
+                    'Transaction code submitted successfully. '
+                    'Your payment is awaiting verification.'
+                ),
+                'receiving_number': receiving_number,
+                'payment': PaymentSerializer(payment).data
+            },
+            status=status.HTTP_201_CREATED
         )
 
-        try:
-            result = initiate_stk_push(
-                phone_number=phone_number,
-                amount=int(amount),
-                account_reference=f'Order{order.id}'
-            )
 
-            checkout_request_id = result.get(
-                'CheckoutRequestID'
-            )
-
-            merchant_request_id = result.get(
-                'MerchantRequestID'
-            )
-
-            if not checkout_request_id:
-                payment.status = 'Failed'
-                payment.result_description = result.get(
-                    'errorMessage',
-                    'Safaricom did not return a checkout request ID.'
-                )
-                payment.save()
-
-                return Response(
-                    {'error': payment.result_description},
-                    status=status.HTTP_502_BAD_GATEWAY
-                )
-
-            payment.checkout_request_id = checkout_request_id
-            payment.merchant_request_id = merchant_request_id or ''
-            payment.save()
-
-            return Response(
-                {
-                    'message': (
-                        'M-Pesa payment prompt sent. Check your phone.'
-                    ),
-                    'payment': PaymentSerializer(payment).data,
-                },
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as error:
-            payment.status = 'Failed'
-            payment.result_description = str(error)
-            payment.save()
-
-            return Response(
-                {'error': str(error)},
-                status=status.HTTP_502_BAD_GATEWAY
-            )
-
-
-# Safaricom M-Pesa payment callback
+# Legacy callback endpoint retained for existing URL configuration.
+# Manual Send Money payments do not use STK Push callbacks.
 class MpesaCallbackView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
 
     def post(self, request):
-        callback_data = request.data.get('Body', {}).get(
-            'stkCallback'
-        )
-
-        if not callback_data:
-            return Response(
-                {
-                    'ResultCode': 1,
-                    'ResultDesc': 'Invalid callback data.'
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        checkout_request_id = callback_data.get(
-            'CheckoutRequestID'
-        )
-
-        result_code = callback_data.get('ResultCode')
-        result_description = callback_data.get(
-            'ResultDesc', ''
-        )
-
-        if not checkout_request_id or result_code is None:
-            return Response(
-                {
-                    'ResultCode': 1,
-                    'ResultDesc': 'Missing callback transaction details.'
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        try:
-            with transaction.atomic():
-                payment = Payment.objects.select_for_update().get(
-                    checkout_request_id=checkout_request_id
-                )
-
-                # Prevent duplicate callback processing
-                if payment.status == 'Success':
-                    return Response({
-                        'ResultCode': 0,
-                        'ResultDesc': 'Callback already processed.'
-                    })
-
-                payment.result_code = str(result_code)
-                payment.result_description = result_description
-
-                # Non-zero result means payment failed or was cancelled
-                if str(result_code) != '0':
-                    payment.status = 'Failed'
-                    payment.save()
-
-                    return Response({
-                        'ResultCode': 0,
-                        'ResultDesc': 'Callback processed.'
-                    })
-
-                # Extract successful transaction metadata
-                metadata = callback_data.get(
-                    'CallbackMetadata', {}
-                ).get('Item', [])
-
-                transaction_details = {
-                    item.get('Name'): item.get('Value')
-                    for item in metadata
-                    if isinstance(item, dict)
-                }
-
-                receipt_number = transaction_details.get(
-                    'MpesaReceiptNumber'
-                )
-                callback_amount = transaction_details.get('Amount')
-                callback_phone = transaction_details.get(
-                    'PhoneNumber'
-                )
-
-                if (
-                    not receipt_number
-                    or callback_amount is None
-                    or callback_phone is None
-                ):
-                    payment.status = 'Failed'
-                    payment.result_description = (
-                        'Successful callback is missing required '
-                        'transaction metadata.'
-                    )
-                    payment.save()
-
-                    return Response({
-                        'ResultCode': 0,
-                        'ResultDesc': 'Callback processed.'
-                    })
-
-                try:
-                    received_amount = Decimal(str(callback_amount))
-                    received_phone = str(int(callback_phone))
-                except (InvalidOperation, ValueError, TypeError):
-                    payment.status = 'Failed'
-                    payment.result_description = (
-                        'Invalid payment metadata received.'
-                    )
-                    payment.save()
-
-                    return Response({
-                        'ResultCode': 0,
-                        'ResultDesc': 'Callback processed.'
-                    })
-
-                # Verify the amount and phone against the original request
-                if received_amount != payment.amount:
-                    payment.status = 'Failed'
-                    payment.result_description = (
-                        'Payment amount does not match the requested amount.'
-                    )
-                    payment.save()
-
-                    return Response({
-                        'ResultCode': 0,
-                        'ResultDesc': 'Callback processed.'
-                    })
-
-                if received_phone != payment.phone_number:
-                    payment.status = 'Failed'
-                    payment.result_description = (
-                        'Payment phone number does not match the request.'
-                    )
-                    payment.save()
-
-                    return Response({
-                        'ResultCode': 0,
-                        'ResultDesc': 'Callback processed.'
-                    })
-
-                # Record the confirmed payment
-                payment.status = 'Success'
-                payment.mpesa_receipt_number = str(receipt_number)
-                payment.result_description = result_description
-                payment.save()
-
-            return Response({
-                'ResultCode': 0,
-                'ResultDesc': 'Payment recorded successfully.'
-            })
-
-        except Payment.DoesNotExist:
-            # Acknowledge unknown requests without creating payments
-            return Response({
-                'ResultCode': 0,
-                'ResultDesc': 'Payment record not found.'
-            })
+        return Response({
+            'ResultCode': 0,
+            'ResultDesc': 'Manual payment flow does not use callbacks.'
+        })

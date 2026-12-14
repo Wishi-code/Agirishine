@@ -40,6 +40,12 @@ class RegistrationSerializer(serializers.ModelSerializer):
         write_only=True
     )
 
+    mpesa_number = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        write_only=True
+    )
+
     class Meta:
         model = User
         fields = [
@@ -48,7 +54,8 @@ class RegistrationSerializer(serializers.ModelSerializer):
             'password',
             'role',
             'phone',
-            'location'
+            'location',
+            'mpesa_number'
         ]
 
     def validate_username(self, value):
@@ -62,6 +69,7 @@ class RegistrationSerializer(serializers.ModelSerializer):
         role = validated_data.pop('role')
         phone = validated_data.pop('phone', '')
         location = validated_data.pop('location', '')
+        mpesa_number = validated_data.pop('mpesa_number', '')
         password = validated_data.pop('password')
 
         user = User.objects.create_user(
@@ -73,7 +81,8 @@ class RegistrationSerializer(serializers.ModelSerializer):
             user=user,
             role=role,
             phone=phone,
-            location=location
+            location=location,
+            mpesa_number=mpesa_number if role == 'Farmer' else ''
         )
 
         return user
@@ -97,8 +106,25 @@ class UserProfileSerializer(serializers.ModelSerializer):
             'email',
             'role',
             'phone',
-            'location'
+            'location',
+            'mpesa_number'
         ]
+
+        read_only_fields = [
+            'username',
+            'email',
+            'role'
+        ]
+
+    def validate_mpesa_number(self, value):
+        value = value.strip()
+
+        if value and not value.replace('+', '').isdigit():
+            raise serializers.ValidationError(
+                'Enter a valid M-Pesa phone number.'
+            )
+
+        return value
 
 
 class NotificationSerializer(serializers.ModelSerializer):
