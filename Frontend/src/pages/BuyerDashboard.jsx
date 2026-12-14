@@ -24,10 +24,6 @@ import {
   submitMpesaPayment,
 } from '../services/api'
 
-// Set this receiving number in your frontend environment variables.
-const MPESA_RECEIVING_NUMBER =
-  import.meta.env.VITE_MPESA_RECEIVING_NUMBER || ''
-
 function BuyerDashboard() {
   const [orders, setOrders] = useState([])
   const [loading, setLoading] = useState(true)
@@ -37,7 +33,6 @@ function BuyerDashboard() {
   const [notificationOpen, setNotificationOpen] = useState(false)
   const [notificationLoading, setNotificationLoading] = useState(false)
 
-  // Manual M-Pesa payment states
   const [paymentPhones, setPaymentPhones] = useState({})
   const [receiptNumbers, setReceiptNumbers] = useState({})
   const [paymentLoading, setPaymentLoading] = useState({})
@@ -97,10 +92,6 @@ function BuyerDashboard() {
     order => order.status === 'Rejected'
   )
 
-  const completedOrders = orders.filter(
-    order => order.status === 'Completed'
-  )
-
   const unreadCount = notifications.filter(
     notification => !notification.is_read
   ).length
@@ -131,16 +122,16 @@ function BuyerDashboard() {
     }
   }
 
-  // Submit manual M-Pesa transaction code
-  const handleMpesaPayment = async (orderId) => {
+  const handleMpesaPayment = async (order) => {
+    const orderId = order.id
     const phoneNumber = paymentPhones[orderId]?.trim()
     const receiptNumber = receiptNumbers[orderId]?.trim().toUpperCase()
 
-    if (!MPESA_RECEIVING_NUMBER) {
+    if (!order.farmer_mpesa_number) {
       setPaymentErrors(previous => ({
         ...previous,
         [orderId]:
-          'M-Pesa receiving number is not configured. Please contact the administrator.',
+          'This farmer has not added an M-Pesa receiving number yet. Please contact the farmer.',
       }))
       return
     }
@@ -529,14 +520,9 @@ function BuyerDashboard() {
       `}</style>
 
       <div className="container-fluid px-3 px-lg-5">
-
-        {/* Dashboard Header */}
         <div className="dashboard-header d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
           <div>
-            <div
-              className="small fw-semibold mb-2"
-              style={{ color: '#64856E' }}
-            >
+            <div className="small fw-semibold mb-2" style={{ color: '#64856E' }}>
               MY ACCOUNT / OVERVIEW
             </div>
 
@@ -550,8 +536,6 @@ function BuyerDashboard() {
           </div>
 
           <div className="dashboard-actions d-flex align-items-center gap-2">
-
-            {/* Notifications */}
             <div className="position-relative">
               <button
                 type="button"
@@ -572,11 +556,7 @@ function BuyerDashboard() {
                 {unreadCount > 0 && (
                   <span
                     className="position-absolute badge rounded-pill bg-danger"
-                    style={{
-                      top: -7,
-                      right: -7,
-                      fontSize: '10px',
-                    }}
+                    style={{ top: -7, right: -7, fontSize: '10px' }}
                   >
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
@@ -609,21 +589,14 @@ function BuyerDashboard() {
                   <div className="notification-list">
                     {notificationLoading ? (
                       <div className="text-center py-4">
-                        <div
-                          className="spinner-border spinner-border-sm text-success"
-                          role="status"
-                        />
+                        <div className="spinner-border spinner-border-sm text-success" role="status" />
                         <p className="small text-secondary mt-2 mb-0">
                           Loading notifications...
                         </p>
                       </div>
                     ) : notifications.length === 0 ? (
                       <div className="text-center py-5 px-3">
-                        <FaBell
-                          size={27}
-                          className="mb-3"
-                          style={{ color: '#A7B9A9' }}
-                        />
+                        <FaBell size={27} className="mb-3" style={{ color: '#A7B9A9' }} />
                         <p className="fw-semibold mb-1" style={sectionTitle}>
                           No notifications yet
                         </p>
@@ -636,9 +609,7 @@ function BuyerDashboard() {
                         <button
                           type="button"
                           key={notification.id}
-                          className={`notification-item ${
-                            !notification.is_read ? 'unread' : ''
-                          }`}
+                          className={`notification-item ${!notification.is_read ? 'unread' : ''}`}
                           onClick={() => handleMarkAsRead(notification.id)}
                         >
                           <div className="d-flex gap-2">
@@ -656,10 +627,7 @@ function BuyerDashboard() {
 
                             <div className="flex-grow-1">
                               <div className="d-flex justify-content-between gap-2">
-                                <span
-                                  className="fw-bold small"
-                                  style={{ color: '#234632' }}
-                                >
+                                <span className="fw-bold small" style={{ color: '#234632' }}>
                                   {notification.title}
                                 </span>
 
@@ -721,7 +689,6 @@ function BuyerDashboard() {
           </div>
         </div>
 
-        {/* Welcome Banner */}
         <div
           className="rounded-4 p-4 p-lg-5 mb-4 text-white overflow-hidden"
           style={{
@@ -746,8 +713,7 @@ function BuyerDashboard() {
               </h2>
 
               <p className="mb-0" style={{ color: '#D8EADD' }}>
-                Discover quality farm produce, place orders and stay
-                updated on your purchases.
+                Discover quality farm produce, place orders and stay updated on your purchases.
               </p>
             </div>
 
@@ -767,14 +733,10 @@ function BuyerDashboard() {
           </div>
         </div>
 
-        {/* Statistics */}
         <div className="row g-3 g-lg-4 mb-4">
           {statistics.map(statistic => (
             <div className="col-6 col-xl-3" key={statistic.title}>
-              <div
-                className="stat-card bg-white rounded-4 p-3 p-lg-4 h-100"
-                style={cardStyle}
-              >
+              <div className="stat-card bg-white rounded-4 p-3 p-lg-4 h-100" style={cardStyle}>
                 <div className="d-flex justify-content-between align-items-center mb-3">
                   <div
                     className="stat-icon rounded-3 d-flex align-items-center justify-content-center"
@@ -797,17 +759,11 @@ function BuyerDashboard() {
                   {loading ? '...' : statistic.value}
                 </h2>
 
-                <div
-                  className="stat-title fw-semibold small mb-1"
-                  style={{ color: '#365843' }}
-                >
+                <div className="stat-title fw-semibold small mb-1" style={{ color: '#365843' }}>
                   {statistic.title}
                 </div>
 
-                <div
-                  className="stat-description text-secondary"
-                  style={{ fontSize: '12px' }}
-                >
+                <div className="stat-description text-secondary" style={{ fontSize: '12px' }}>
                   {statistic.description}
                 </div>
               </div>
@@ -815,7 +771,6 @@ function BuyerDashboard() {
           ))}
         </div>
 
-        {/* Marketplace Promotion */}
         <div
           className="promotion-card bg-white rounded-4 p-4 mb-4 d-flex flex-wrap align-items-center justify-content-between gap-3"
           style={cardStyle}
@@ -854,11 +809,7 @@ function BuyerDashboard() {
           </Link>
         </div>
 
-        {/* Order History and Tracking */}
-        <div
-          className="bg-white rounded-4 overflow-hidden"
-          style={cardStyle}
-        >
+        <div className="bg-white rounded-4 overflow-hidden" style={cardStyle}>
           <div className="orders-header p-4 border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
               <h5 className="fw-bold mb-1" style={sectionTitle}>
@@ -873,16 +824,12 @@ function BuyerDashboard() {
 
             <span
               className="badge rounded-pill px-3 py-2"
-              style={{
-                backgroundColor: '#EAF5EB',
-                color: '#287442',
-              }}
+              style={{ backgroundColor: '#EAF5EB', color: '#287442' }}
             >
               {orders.length} Total Orders
             </span>
           </div>
 
-          {/* Tracking Guide */}
           {!loading && orders.length > 0 && (
             <div className="p-3 p-md-4 border-bottom">
               <div className="d-flex align-items-center gap-2 mb-3">
@@ -894,62 +841,38 @@ function BuyerDashboard() {
 
               <div className="row g-3">
                 <div className="col-12 col-md-4">
-                  <span className="badge bg-warning-subtle text-dark mb-1">
-                    Pending
-                  </span>
-                  <p className="small text-secondary mb-0">
-                    Waiting for the farmer to respond.
-                  </p>
+                  <span className="badge bg-warning-subtle text-dark mb-1">Pending</span>
+                  <p className="small text-secondary mb-0">Waiting for the farmer to respond.</p>
                 </div>
 
                 <div className="col-12 col-md-4">
-                  <span className="badge bg-success-subtle text-success mb-1">
-                    Accepted
-                  </span>
-                  <p className="small text-secondary mb-0">
-                    The farmer has confirmed your order.
-                  </p>
+                  <span className="badge bg-success-subtle text-success mb-1">Accepted</span>
+                  <p className="small text-secondary mb-0">The farmer has confirmed your order.</p>
                 </div>
 
                 <div className="col-12 col-md-4">
-                  <span className="badge bg-primary-subtle text-primary mb-1">
-                    Completed
-                  </span>
-                  <p className="small text-secondary mb-0">
-                    Your order has been marked completed.
-                  </p>
+                  <span className="badge bg-primary-subtle text-primary mb-1">Completed</span>
+                  <p className="small text-secondary mb-0">Your order has been marked completed.</p>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Loading */}
           {loading && (
             <div className="text-center py-5">
-              <div
-                className="spinner-border"
-                style={{ color: '#287442' }}
-                role="status"
-              >
+              <div className="spinner-border" style={{ color: '#287442' }} role="status">
                 <span className="visually-hidden">Loading...</span>
               </div>
-
-              <p className="text-secondary mt-3 mb-0">
-                Loading your orders...
-              </p>
+              <p className="text-secondary mt-3 mb-0">Loading your orders...</p>
             </div>
           )}
 
-          {/* Error */}
           {error && (
             <div className="p-4">
-              <div className="alert alert-danger rounded-3 mb-0">
-                {error}
-              </div>
+              <div className="alert alert-danger rounded-3 mb-0">{error}</div>
             </div>
           )}
 
-          {/* Empty Orders */}
           {!loading && !error && orders.length === 0 && (
             <div className="text-center py-5 px-3">
               <div
@@ -964,22 +887,15 @@ function BuyerDashboard() {
                 <FaShoppingBasket size={32} />
               </div>
 
-              <h5 className="fw-bold" style={sectionTitle}>
-                No orders yet
-              </h5>
-
+              <h5 className="fw-bold" style={sectionTitle}>No orders yet</h5>
               <p className="text-secondary mb-4">
-                Your orders will appear here once you purchase produce
-                from our farmers.
+                Your orders will appear here once you purchase produce from our farmers.
               </p>
 
               <Link
                 to="/marketplace"
                 className="btn text-white px-4 py-2"
-                style={{
-                  backgroundColor: '#24713E',
-                  borderRadius: '10px',
-                }}
+                style={{ backgroundColor: '#24713E', borderRadius: '10px' }}
               >
                 <FaStore className="me-2" />
                 Browse Marketplace
@@ -987,17 +903,11 @@ function BuyerDashboard() {
             </div>
           )}
 
-          {/* Order Cards */}
           {!loading && !error && sortedOrders.length > 0 && (
             <div className="p-3 p-lg-4">
               <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-                <h6 className="fw-bold mb-0" style={sectionTitle}>
-                  Your purchases
-                </h6>
-
-                <small className="text-secondary">
-                  Showing newest orders first
-                </small>
+                <h6 className="fw-bold mb-0" style={sectionTitle}>Your purchases</h6>
+                <small className="text-secondary">Showing newest orders first</small>
               </div>
 
               <div className="row g-3">
@@ -1008,10 +918,11 @@ function BuyerDashboard() {
                     order.payment_status ||
                     ''
 
+                  const farmerMpesaNumber = order.farmer_mpesa_number || ''
+
                   return (
                     <div className="col-12 col-xl-6" key={order.id}>
                       <div className="order-history-card p-3 p-md-4 h-100">
-
                         <div className="d-flex justify-content-between align-items-start gap-2 mb-3">
                           <div className="d-flex align-items-center gap-3">
                             <div
@@ -1027,40 +938,30 @@ function BuyerDashboard() {
                             </div>
 
                             <div>
-                              <h6
-                                className="fw-bold mb-1"
-                                style={{ color: '#234632' }}
-                              >
+                              <h6 className="fw-bold mb-1" style={{ color: '#234632' }}>
                                 {order.produce_name || 'Farm produce'}
                               </h6>
-
                               <small className="text-secondary">
                                 Farmer: {order.farmer_name || 'Farmer'}
                               </small>
                             </div>
                           </div>
 
-                          <span
-                            className={`badge rounded-pill px-3 py-2 ${getStatusBadge(order.status)}`}
-                          >
+                          <span className={`badge rounded-pill px-3 py-2 ${getStatusBadge(order.status)}`}>
                             {order.status}
                           </span>
                         </div>
 
                         <div className="row g-3 py-3 border-top border-bottom">
                           <div className="col-6">
-                            <small className="text-secondary d-block mb-1">
-                              Quantity
-                            </small>
+                            <small className="text-secondary d-block mb-1">Quantity</small>
                             <span className="fw-bold" style={{ color: '#365843' }}>
                               {order.quantity} kg
                             </span>
                           </div>
 
                           <div className="col-6">
-                            <small className="text-secondary d-block mb-1">
-                              Total price
-                            </small>
+                            <small className="text-secondary d-block mb-1">Total price</small>
                             <span className="fw-bold" style={{ color: '#24713E' }}>
                               KSh {total.toLocaleString('en-KE')}
                             </span>
@@ -1074,7 +975,6 @@ function BuyerDashboard() {
                           </div>
                         </div>
 
-                        {/* Manual M-Pesa Payment */}
                         {order.status !== 'Rejected' && (
                           <div
                             className="mt-3 p-3 rounded-3"
@@ -1084,26 +984,18 @@ function BuyerDashboard() {
                             }}
                           >
                             <div className="d-flex align-items-center gap-2 mb-2">
-                              <FaMobileAlt
-                                size={19}
-                                style={{ color: '#24713E' }}
-                              />
-                              <strong style={{ color: '#173D2B' }}>
-                                M-Pesa Send Money
-                              </strong>
+                              <FaMobileAlt size={19} style={{ color: '#24713E' }} />
+                              <strong style={{ color: '#173D2B' }}>M-Pesa Send Money</strong>
                             </div>
 
-                            {paymentStatus === 'Pending' ||
-                            paymentMessages[order.id] ? (
+                            {paymentStatus === 'Pending' || paymentMessages[order.id] ? (
                               <div className="alert alert-warning small mb-0">
                                 <strong>
                                   <FaClock className="me-1" />
                                   Payment awaiting verification
                                 </strong>
                                 <p className="mb-0 mt-1">
-                                  Your transaction code has been submitted.
-                                  The administrator must confirm receipt before
-                                  your payment is marked successful.
+                                  Your transaction code has been submitted. The administrator must confirm receipt before your payment is marked successful.
                                 </p>
                               </div>
                             ) : paymentStatus === 'Success' ? (
@@ -1111,41 +1003,37 @@ function BuyerDashboard() {
                                 <FaCheckCircle className="me-1" />
                                 Payment verified successfully.
                               </div>
+                            ) : paymentStatus === 'Failed' ? (
+                              <div className="alert alert-danger small mb-0">
+                                Payment verification failed. Please contact the farmer or administrator.
+                              </div>
                             ) : (
                               <>
                                 <p className="small text-secondary mb-3">
-                                  Send the exact order amount using M-Pesa
-                                  Send Money, then submit your transaction code.
+                                  Send the exact order amount using M-Pesa Send Money, then submit your transaction code.
                                 </p>
 
-                                {!MPESA_RECEIVING_NUMBER ? (
-                                  <div className="alert alert-danger small mb-0">
-                                    The M-Pesa receiving number has not been
-                                    configured yet. Please contact the
-                                    administrator.
+                                {!farmerMpesaNumber ? (
+                                  <div className="alert alert-warning small mb-0">
+                                    This farmer has not added an M-Pesa receiving number yet. Please contact the farmer before making payment.
                                   </div>
                                 ) : (
                                   <>
                                     <div className="bg-white rounded-3 p-3 mb-3">
                                       <small className="text-secondary d-block">
-                                        Send money to this M-Pesa number
+                                        Send money to this farmer's M-Pesa number
                                       </small>
 
                                       <div className="d-flex justify-content-between align-items-center gap-2">
-                                        <strong
-                                          className="fs-5"
-                                          style={{ color: '#24713E' }}
-                                        >
-                                          {MPESA_RECEIVING_NUMBER}
+                                        <strong className="fs-5" style={{ color: '#24713E' }}>
+                                          {farmerMpesaNumber}
                                         </strong>
 
                                         <button
                                           type="button"
                                           className="btn btn-sm btn-outline-success"
                                           onClick={() => {
-                                            navigator.clipboard?.writeText(
-                                              MPESA_RECEIVING_NUMBER
-                                            )
+                                            navigator.clipboard?.writeText(farmerMpesaNumber)
                                           }}
                                         >
                                           Copy
@@ -1154,13 +1042,8 @@ function BuyerDashboard() {
 
                                       <hr />
 
-                                      <small className="text-secondary d-block">
-                                        Amount to send
-                                      </small>
-                                      <strong
-                                        className="fs-4"
-                                        style={{ color: '#173D2B' }}
-                                      >
+                                      <small className="text-secondary d-block">Amount to send</small>
+                                      <strong className="fs-4" style={{ color: '#173D2B' }}>
                                         KSh {total.toLocaleString('en-KE')}
                                       </strong>
 
@@ -1170,10 +1053,7 @@ function BuyerDashboard() {
                                     </div>
 
                                     <div className="mb-2">
-                                      <label
-                                        className="form-label small fw-semibold"
-                                        htmlFor={`phone-${order.id}`}
-                                      >
+                                      <label className="form-label small fw-semibold" htmlFor={`phone-${order.id}`}>
                                         Your M-Pesa phone number
                                       </label>
 
@@ -1194,10 +1074,7 @@ function BuyerDashboard() {
                                     </div>
 
                                     <div className="mb-3">
-                                      <label
-                                        className="form-label small fw-semibold"
-                                        htmlFor={`receipt-${order.id}`}
-                                      >
+                                      <label className="form-label small fw-semibold" htmlFor={`receipt-${order.id}`}>
                                         M-Pesa transaction code
                                       </label>
 
@@ -1226,9 +1103,7 @@ function BuyerDashboard() {
                                     <button
                                       type="button"
                                       className="btn btn-success w-100 fw-semibold"
-                                      onClick={() =>
-                                        handleMpesaPayment(order.id)
-                                      }
+                                      onClick={() => handleMpesaPayment(order)}
                                       disabled={paymentLoading[order.id]}
                                     >
                                       {paymentLoading[order.id] ? (
@@ -1245,8 +1120,7 @@ function BuyerDashboard() {
                                     </button>
 
                                     <small className="d-block text-secondary mt-2">
-                                      Your payment will remain pending until
-                                      an administrator verifies the transaction.
+                                      Your payment will remain pending until an administrator verifies the transaction.
                                     </small>
                                   </>
                                 )}
@@ -1259,7 +1133,6 @@ function BuyerDashboard() {
                           <small className="fw-bold" style={{ color: '#365843' }}>
                             ORDER PROGRESS
                           </small>
-
                           {renderOrderTracking(order.status)}
                         </div>
                       </div>
@@ -1271,7 +1144,6 @@ function BuyerDashboard() {
           )}
         </div>
 
-        {/* Footer */}
         <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-4 px-1">
           <small className="text-secondary">
             <FaLeaf className="text-success me-1" />
