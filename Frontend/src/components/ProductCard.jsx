@@ -2,7 +2,29 @@
 import { Link } from 'react-router-dom'
 import { FaArrowRight, FaMapMarkerAlt } from 'react-icons/fa'
 
+import coconut from '../assets/coconut.jpg'
+import kales from '../assets/kales.jpg'
+import lemon from '../assets/lemon.jpg'
+import oranges from '../assets/oranges.jpg'
+
+const localImages = {
+  coconut,
+  kales,
+  kale: kales,
+  lemon,
+  lemons: lemon,
+  oranges,
+  orange: oranges,
+}
+
 function ProductCard({ product }) {
+  const productName = product.name?.toLowerCase().trim()
+
+  const image =
+    product.image ||
+    localImages[productName] ||
+    'https://placehold.co/600x400?text=Farm+Produce'
+
   return (
     <div
       className="card h-100 border-0 overflow-hidden rounded-4"
@@ -11,7 +33,6 @@ function ProductCard({ product }) {
         boxShadow: '0 8px 28px rgba(25, 55, 35, 0.07)',
       }}
     >
-      {/* Product image */}
       <div
         className="position-relative overflow-hidden"
         style={{
@@ -20,13 +41,15 @@ function ProductCard({ product }) {
         }}
       >
         <img
-          src={
-            product.image ||
-            'https://placehold.co/600x400?text=Farm+Produce'
-          }
+          src={image}
           alt={product.name}
           className="w-100 h-100"
           style={{ objectFit: 'cover' }}
+          onError={(e) => {
+            e.currentTarget.onerror = null
+            e.currentTarget.src =
+              'https://placehold.co/600x400?text=Farm+Produce'
+          }}
         />
 
         <span
@@ -41,12 +64,8 @@ function ProductCard({ product }) {
         </span>
       </div>
 
-      {/* Product details */}
       <div className="card-body p-4 d-flex flex-column">
-        <h5
-          className="fw-bold mb-3"
-          style={{ color: '#173c27' }}
-        >
+        <h5 className="fw-bold mb-3" style={{ color: '#173c27' }}>
           {product.name}
         </h5>
 
@@ -56,10 +75,7 @@ function ProductCard({ product }) {
               Price per kg
             </small>
 
-            <span
-              className="fw-bold fs-4"
-              style={{ color: '#28613a' }}
-            >
+            <span className="fw-bold fs-4" style={{ color: '#28613a' }}>
               KSh {Number(product.price).toLocaleString()}
             </span>
           </div>
